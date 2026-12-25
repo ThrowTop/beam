@@ -35,7 +35,7 @@ try {
             Invoke-Checked git @('-C', "deps/$name", 'fetch', '-q', '--depth', '1', $url, $commit)
             Invoke-Checked git @('-C', "deps/$name", 'checkout', '-q', 'FETCH_HEAD')
             # Only libdatachannel's own submodules: theirs are for tests.
-            Invoke-Checked git @('-C', "deps/$name", 'submodule', 'update', '-q', '--init', '--depth', '1')
+            Invoke-Checked git @('-c', 'core.longpaths=true', '-C', "deps/$name", 'submodule', 'update', '-q', '--init', '--depth', '1')
         }
         Invoke-Checked git @('-C', 'deps/hyperdht-cpp', 'apply', "$PSScriptRoot/cmake/hyperdht-cpp.patch")
         return
