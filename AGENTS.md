@@ -1,17 +1,53 @@
 # beam
 
-Simple P2P file sending between the owner's PCs. `README.md` describes it for users.
+Simple P2P file sending between the owner's PCs, and by link to anyone. `README.md` describes it for
+users.
 
 - Keep it as simple as possible (owner). C++ only, no JavaScript runtime, no Tailscale (owner).
+- beam runs all day, so its background must cost next to nothing (owner). The app is plain Win32 with no
+  interface library and no graphics card (owner). Threads wait on Windows: no polling, no
+  timers of our own. The window exists only while it is open. What loads Explorer's libraries (file
+  dialogs, shortcuts, opening folders) runs in a second `beam-app` that ends right after (`shell::run_self`).
+  After a change, measure an idle `beam-app --background`: about 6 MB private, 8 threads, 5 wakeups/s.
+- The window looks like throwtop.dev, not like Windows (owner): near-black, one light from above, square
+  edges, dashed places to drop files, Barlow, one orange. Always dark. Colours are at the top of `window.cpp`.
 - The network is our copy of hyperdht-cpp in `C:\custom\repos\hyperdht-cpp`: we maintain and fix it
   ourselves (owner), in that repository, with a test. `upstream` is the original; never push to it.
   It is LGPL-3.0 and linked statically: publish beam's source, or switch to the DLL, before giving
   beam to others.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `files` (disk and
-  names from the other PC), `config` (identity, pairings), `transfers` (events to one row per transfer),
-  `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
-  (links for browsers, over WebRTC), `main` (command line).
+  names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
+  transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
+  (links for browsers, over WebRTC), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
+  helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
+  `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (Explorer's Send to and
+  Filey's `Actions.conf`), `shell` (the rest of Windows).
+- In Filey's `Actions.conf` only the lines between beam's two comments are beam's; never touch the others.
+- `assets/icon.png` is the icon at 256 px, `assets/beam.ico` holds it at all sizes; replace both together.
+- Test the window with `--home <test folder>`: it then opens on the second monitor without taking the
+  front, Windows is left alone, and links and notifications are printed. Folders `SendTo` and `Filey` in
+  the test folder stand in for the real ones. Click with posted messages (`WM_LBUTTONDOWN`/`UP`, client
+  coordinates) and capture with `tools/test-window.ps1`. Never use the owner's mouse, keyboard or main monitor.
+- Windows keeps a DNS lookup running, on its own threads, until it is cancelled, and announces a PC twice,
+  1.4 s apart: a goodbye between the two is lost. `discovery` handles both and its test checks them.
+- Nothing discovery finds is trusted: a PC is paired only after its owner compared the number, on
+  each side separately. Only a PC in the discovery list can make the pairing question appear.
 - The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes.
+- The other end of a link is the page in `C:\custom\code\site\throwtop.github.io` (throwtop.dev/beam),
+  and its signalling a free Cloudflare Worker, `beam-signal`. Installed copies of beam outlive a page
+  version: a change to their messages must keep working with the other side's old version. No relay
+  or paid service (owner).
+- WebRTC is libdatachannel 0.25.0 (MPL-2.0) with Mbed TLS 3.6.8, static, from `C:\custom\repos`;
+  `cmake/mbedtls_config.h` has its settings.
+- After a change to `web_link`, run `tests/link_test.mjs` (its head says how; `build/link-test` has
+  playwright-core). Browser and beam are on
+  one PC there, so it does not show that two networks connect.
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
   not show that hole punching works between two networks.
-- Commit locally; push only when the owner asks.
+- The owner's PCs run a copy in `%LOCALAPPDATA%\Programs\beam`. After a change, quit beam there,
+  copy both programs over it and start it again; both PCs need the same `kVersion`.
+- beam must work without a Windows Firewall rule. On one network the receiving side opens its own
+  firewall first (`open_firewall_to_lan_client` in hyperdht-cpp's `server.cpp`).
+- Keep owner guidance here or in `docs/`, never in an agent's own memory.
+- Commit locally; push only when the owner asks. `origin` is `ThrowTop/beam` on GitHub, private
+  for now (owner): link to throwtop.dev/beam in public, never to the repository.

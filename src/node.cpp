@@ -612,7 +612,7 @@ struct Node::Impl {
     void on_offer(Link& link) {
         const std::optional<fs::path> relative = safe_relative_path(link.name);
         if (!relative) return refuse(link, "Windows does not allow this file name");
-        const fs::path folder = long_path(options.folder());
+        const fs::path folder = long_path(options.folder(link.peer));
         link.target = folder / *relative;
         if (file_info(link.target) == link.info) {
             write(link, Writer(Type::Have));

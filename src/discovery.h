@@ -14,8 +14,10 @@
 
 namespace beam {
 
-// This PC's name, as the others see it.
+// The computer's name.
 std::string pc_name();
+// Whether other PCs show this name: it also becomes a file name in their Send to menu.
+bool usable_name(const std::string& name);
 
 // Twelve digits both PCs show while pairing, the same on each. An impostor between them has other
 // keys, so other digits. Slow on purpose (about 0.1 s), so keys that match cannot be searched for.
@@ -25,9 +27,9 @@ std::string pair_number(const Key& a, const Key& b);
 class Discovery {
 public:
     // `on_change` gets everything found so far, other than `own`, on a system thread.
-    // `visible`: also let the others find this PC.
-    static std::unique_ptr<Discovery> start(const Key& own, bool visible, std::function<void(std::vector<Peer>)> on_change,
-                                            std::string& error);
+    // `name`: lets the others find this PC, under this name. Empty: only searches.
+    static std::unique_ptr<Discovery> start(const Key& own, const std::string& name,
+                                            std::function<void(std::vector<Peer>)> on_change, std::string& error);
     ~Discovery();  // No on_change after this.
 
 private:

@@ -146,7 +146,7 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     NodeOptions options;
     options.seed = config.seed();
     options.receive = !target;
-    options.folder = [folder = config.folder()] { return folder; };
+    options.folder = [&config](const Key& key) { return config.folder_for(key); };
     options.is_paired = [&config](const Key& key) {
         config.reload();
         return config.find(key) != nullptr;
@@ -233,7 +233,7 @@ int run(std::vector<std::wstring> args) {
     if (command == "nearby" && args.size() == 1) {
         std::mutex mutex;
         std::vector<Peer> found;
-        const auto discovery = Discovery::start(config->public_key(), false, [&](std::vector<Peer> peers) {
+        const auto discovery = Discovery::start(config->public_key(), {}, [&](std::vector<Peer> peers) {
             std::lock_guard lock(mutex);
             found = std::move(peers);
         }, error);

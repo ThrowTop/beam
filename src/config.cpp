@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "discovery.h"
 #include "files.h"
 
 namespace beam {
@@ -25,30 +26,6 @@ fs::path known_folder(const KNOWNFOLDERID& id) {
     if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &text))) result = text;
     CoTaskMemFree(text);
     return result;
-}
-
-std::optional<std::string> read_all(const fs::path& path) {
-    File file = File::open_read(path);
-    if (!file) return std::nullopt;
-    std::string text;
-    char buffer[4096];
-    for (;;) {
-        const long long count = file.read(buffer, sizeof buffer);
-        if (count < 0) return std::nullopt;
-        if (count == 0) return text;
-        text.append(buffer, size_t(count));
-    }
-}
-
-// Through a temporary file, so a crash never leaves half a file.
-bool write_all(const fs::path& path, std::string_view text) {
-    fs::path temporary = path;
-    temporary += L".new";
-    {
-        File file = File::open_write(temporary);
-        if (!file || !file.truncate(0) || !file.write(text.data(), text.size())) return false;
-    }
-    return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 // The seed is encrypted for this Windows account.
@@ -99,6 +76,7 @@ std::optional<Key> from_code(std::string_view code) {
 }
 
 fs::path default_home() { return known_folder(FOLDERID_RoamingAppData) / L"beam"; }
+fs::path default_folder() { return known_folder(FOLDERID_Downloads) / L"beam"; }
 
 std::optional<Config> Config::open(fs::path home, std::string& error) {
     if (sodium_init() < 0) {
@@ -135,9 +113,14 @@ std::optional<Config> Config::open(fs::path home, std::string& error) {
     return config;
 }
 
-// Lines of "folder <path>" and "peer <code> <name>".
+// Lines of "folder <path>", "name <name>", "hidden", "silent", "no-send-to", "filey",
+// "peer <code> <name>" and, after its peer,
+// "peer-folder <code> <path>".
 void Config::reload() {
-    folder_ = known_folder(FOLDERID_Downloads) / L"beam";
+    folder_ = default_folder();
+    name_.clear();
+    visible_ = notify_ = send_to_ = true;
+    filey_ = false;
     peers_.clear();
     const std::string text = read_all(home_ / L"config.txt").value_or("");
     std::string_view rest = text;
@@ -150,14 +133,52 @@ void Config::reload() {
             if (std::wstring folder = to_wide(line.substr(7)); !folder.empty()) folder_ = std::move(folder);
         } else if (line.starts_with("peer ") && line.size() > 70 && line[69] == ' ') {
             if (const auto key = from_code(line.substr(5, 64))) peers_.push_back({*key, std::string(line.substr(70))});
+        } else if (line.starts_with("peer-folder ") && line.size() > 77 && line[76] == ' ') {
+            if (const auto key = from_code(line.substr(12, 64))) set_folder_for(*key, to_wide(line.substr(77)));
+        } else if (line.starts_with("name ")) {
+            set_name(std::string(line.substr(5)));
+        } else if (line == "hidden") {
+            visible_ = false;
+        } else if (line == "silent") {
+            notify_ = false;
+        } else if (line == "no-send-to") {
+            send_to_ = false;
+        } else if (line == "filey") {
+            filey_ = true;
         }
     }
 }
 
 bool Config::save() const {
     std::string text = "folder " + to_utf8(folder_.native()) + "\n";
-    for (const Peer& peer : peers_) text += "peer " + to_code(peer.key) + " " + peer.name + "\n";
+    if (!name_.empty()) text += "name " + name_ + "\n";
+    if (!visible_) text += "hidden\n";
+    if (!notify_) text += "silent\n";
+    if (!send_to_) text += "no-send-to\n";
+    if (filey_) text += "filey\n";
+    for (const Peer& peer : peers_) {
+        text += "peer " + to_code(peer.key) + " " + peer.name + "\n";
+        if (!peer.folder.empty()) text += "peer-folder " + to_code(peer.key) + " " + to_utf8(peer.folder.native()) + "\n";
+    }
     return write_all(home_ / L"config.txt", text);
+}
+
+std::string Config::name() const { return name_.empty() ? pc_name() : name_; }
+
+bool Config::set_name(const std::string& name) {
+    if (!name.empty() && !usable_name(name)) return false;
+    name_ = name == pc_name() ? "" : name;
+    return true;
+}
+
+const fs::path& Config::folder_for(const Key& key) const {
+    const Peer* peer = find(key);
+    return peer && !peer->folder.empty() ? peer->folder : folder_;
+}
+
+void Config::set_folder_for(const Key& key, fs::path folder) {
+    const auto it = std::ranges::find(peers_, key, &Peer::key);
+    if (it != peers_.end()) it->folder = std::move(folder);
 }
 
 const Peer* Config::find(std::string_view name) const {
@@ -173,6 +194,7 @@ const Peer* Config::find(const Key& key) const {
 }
 
 void Config::pair(Peer peer) {
+    if (const Peer* known = find(peer.key); known && peer.folder.empty()) peer.folder = known->folder;
     std::erase_if(peers_, [&](const Peer& other) {
         return other.key == peer.key || _stricmp(other.name.c_str(), peer.name.c_str()) == 0;
     });

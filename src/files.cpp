@@ -250,4 +250,27 @@ fs::path move_into_place(const fs::path& from, const fs::path& to) {
     return {};
 }
 
+std::optional<std::string> read_all(const std::filesystem::path& path) {
+    File file = File::open_read(path);
+    if (!file) return std::nullopt;
+    std::string text;
+    char buffer[4096];
+    for (;;) {
+        const long long count = file.read(buffer, sizeof buffer);
+        if (count < 0) return std::nullopt;
+        if (count == 0) return text;
+        text.append(buffer, size_t(count));
+    }
+}
+
+bool write_all(const std::filesystem::path& path, std::string_view text) {
+    std::filesystem::path temporary = path;
+    temporary += L".new";
+    {
+        File file = File::open_write(temporary);
+        if (!file || !file.truncate(0) || !file.write(text.data(), text.size())) return false;
+    }
+    return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
 }  // namespace beam

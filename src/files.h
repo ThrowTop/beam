@@ -67,6 +67,10 @@ private:
     void* handle_ = nullptr;
 };
 
+std::optional<std::string> read_all(const std::filesystem::path& path);
+// Through a temporary file, so a crash never leaves half a file.
+bool write_all(const std::filesystem::path& path, std::string_view text);
+
 // BLAKE2b-256 of the first `size` bytes; nothing when they cannot all be read.
 std::optional<Hash> hash_prefix(const std::filesystem::path& path, uint64_t size);
 

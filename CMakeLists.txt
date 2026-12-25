@@ -41,7 +41,7 @@ block()
     target_compile_options(usrsctp PRIVATE -w)
 endblock()
 
-# Everything but the command line itself.
+# Everything but the interface: the command line, the app and the tests use it.
 add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/node.cpp src/web_link.cpp src/transfers.cpp)
 target_compile_features(beam_core PUBLIC cxx_std_23)
 target_include_directories(beam_core PUBLIC src)
@@ -54,7 +54,29 @@ add_executable(beam src/main.cpp)
 target_compile_options(beam PRIVATE -Wall -Wextra)
 target_link_libraries(beam PRIVATE beam_core shell32)
 
-add_executable(beam-tests EXCLUDE_FROM_ALL tests/files_test.cpp)
-target_link_libraries(beam-tests PRIVATE beam_core)
+# The app: plain Win32, because it runs all day. No interface library, no graphics card.
+add_executable(beam-app src/app/main.cpp src/app/model.cpp src/app/shell.cpp src/app/menus.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
+target_compile_options(beam-app PRIVATE -Wall -Wextra)
+target_link_libraries(beam-app PRIVATE beam_core shell32 ole32 advapi32 gdi32 user32 dwmapi uxtheme uuid)
+target_link_options(beam-app PRIVATE -Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup)
+
+# The icon of both programs.
+set(BEAM_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/beam.ico")
+if(EXISTS "${BEAM_ICON}")
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/beam.rc" CONTENT "IDI_ICON1 ICON \"${BEAM_ICON}\"
+1 VERSIONINFO
+FILEVERSION ${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0
+{ BLOCK \"StringFileInfo\" { BLOCK \"040904b0\" { VALUE \"FileDescription\", \"beam\" VALUE \"ProductName\", \"beam\" } }
+  BLOCK \"VarFileInfo\" { VALUE \"Translation\", 0x409, 1200 } }
+")
+    set_property(SOURCE "${CMAKE_BINARY_DIR}/generated/beam.rc" APPEND PROPERTY OBJECT_DEPENDS "${BEAM_ICON}")
+    target_sources(beam PRIVATE "${CMAKE_BINARY_DIR}/generated/beam.rc")
+    # The font of throwtop.dev; assets/barlow-license.txt.
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/font.rc" CONTENT "BEAM_FONT RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/assets/barlow.ttf\"\n")
+    target_sources(beam-app PRIVATE "${CMAKE_BINARY_DIR}/generated/beam.rc" "${CMAKE_BINARY_DIR}/generated/font.rc")
+endif()
+
+add_executable(beam-tests EXCLUDE_FROM_ALL tests/files_test.cpp src/app/menus.cpp src/app/drop.cpp)
+target_link_libraries(beam-tests PRIVATE beam_core shell32 ole32 user32 uuid)
 add_executable(beam-discovery-test EXCLUDE_FROM_ALL tests/discovery_test.cpp)
 target_link_libraries(beam-discovery-test PRIVATE beam_core hyperdht)

@@ -42,7 +42,8 @@ struct NodeOptions {
     Key seed{};
     bool receive = false;
     bool keep_trying = false;  // Sending: wait for a PC that is offline instead of giving up.
-    std::function<std::filesystem::path()> folder;  // These three are called on the network thread.
+    // These three are called on the network thread. `folder`: where files from this PC go.
+    std::function<std::filesystem::path(const Key&)> folder;
     std::function<bool(const Key&)> is_paired;
     std::function<void(const Event&)> on_event;
 };

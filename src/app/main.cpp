@@ -1,0 +1,141 @@
+// beam's background program: the network, an icon in the notification area and, while it is open, the window.
+//
+//   beam-app [--home <folder>] [--background] [--send <name> <path>... | --link <path>...]
+//
+// It also starts itself for work that loads Explorer's libraries, which must not stay in memory:
+// --menus, --open <folder> and --choose.
+
+#include <windows.h>
+
+#include <ole2.h>
+
+#include <cstdlib>
+#include <memory>
+
+#include "menus.h"
+#include "model.h"
+#include "tray.h"
+#include "window.h"
+
+using namespace beam;
+using shell::Request;
+
+namespace {
+
+// Two at once must not leave the older one's entries.
+void write_menus(const std::filesystem::path& home, bool test) {
+    const HANDLE turn = CreateMutexW(nullptr, FALSE, L"Local\\beam-menus");
+    WaitForSingleObject(turn, 10000);
+    std::string error;
+    if (const auto config = Config::open(home, error)) {
+        std::vector<std::string> names;
+        for (const Peer& peer : config->peers()) names.push_back(peer.name);
+        const MenuPlaces places = menu_places(home, test);
+        update_send_to(places.send_to, shell::program(), names, config->send_to());
+        update_filey(places.filey, shell::program(), names, config->filey());
+    }
+    ReleaseMutex(turn);
+}
+
+}  // namespace
+
+int main() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    std::filesystem::path home = default_home();
+    bool test = false, background = false;
+    Request request;
+    const std::vector<std::string> arguments = shell::arguments();
+    const auto rest = [&](size_t i) { return std::vector<std::string>(arguments.begin() + long(i), arguments.end()); };
+    std::string choose;
+    HWND owner = nullptr;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        if (arguments[i] == "--home" && i + 1 < arguments.size()) {
+            home = to_wide(arguments[++i]);
+            test = true;
+        } else if (arguments[i] == "--background") {
+            background = true;
+        } else if (arguments[i] == "--link") {
+            request = {Request::Kind::Link, "", rest(i + 1)};
+            break;
+        } else if (arguments[i] == "--send" && i + 1 < arguments.size()) {
+            request = {Request::Kind::Send, arguments[i + 1], rest(i + 2)};
+            break;
+        } else if (arguments[i] == "--menus" || arguments[i] == "--open") {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+            if (arguments[i] == "--menus") write_menus(home, test);
+            else if (i + 1 < arguments.size()) shell::do_open_folder(arguments[i + 1]);
+            CoUninitialize();
+            return 0;
+        } else if (arguments[i] == "--choose" && i + 4 < arguments.size()) {
+            choose = arguments[i + 1];
+            request.kind = Request::Kind(std::atoi(arguments[i + 2].c_str()));
+            owner = reinterpret_cast<HWND>(uintptr_t(std::strtoull(arguments[i + 3].c_str(), nullptr, 10)));
+            request.peer = arguments[i + 4];
+            break;
+        }
+    }
+
+    std::string error;
+    std::optional<Config> config = Config::open(home, error);
+    if (!config) {
+        shell::show_error(error);
+        return 1;
+    }
+    const std::string name = to_code(config->public_key()).substr(0, 16);
+    if (!choose.empty()) {
+        if (FAILED(OleInitialize(nullptr))) return 1;
+        request.paths = shell::choose(choose == "folder", owner);
+        if (!request.paths.empty()) shell::hand_over(name, request);
+        OleUninitialize();
+        return 0;
+    }
+    if (!shell::become_only_instance(name, request)) return 0;
+
+    shell::start_posting();
+    Model model;
+    Window window(model, test);
+    std::unique_ptr<Tray> tray;
+    model.on_change = [&] {
+        if (tray) tray->set_tip(model.reachable ? L"beam" : L"beam: connecting");
+        window.refresh();
+    };
+    model.on_ask = [&] { window.show(); };
+    model.on_notify = [&](const std::string& title, const std::string& text, std::function<void()> on_click) {
+        tray->notify(title, text, std::move(on_click));
+    };
+    model.watching = [&] { return window.in_front(); };
+    tray = std::make_unique<Tray>([&] { window.show(); }, [&]() -> std::vector<MenuItem> {
+        return {{L"Open beam", [&] { window.show(); }},
+                {L"Received files", [&] { shell::open_folder(model.folder()); }},
+                {L"Copy this PC's code", [&] { model.copy(model.code()); }},
+                {},
+                {L"Settings…", [&] {
+                     window.show();
+                     window.go(Page::Settings);
+                 }},
+                {},
+                {L"Quit beam", [] { PostQuitMessage(0); }}};
+    }, [] { PostQuitMessage(0); });
+    if (!model.start(std::move(*config), test, error)) {
+        shell::show_error(error);
+        return 1;
+    }
+    const auto take = [&](const Request& next) {
+        if (next.kind != Request::Kind::Folder) window.show();
+        model.handle(next);
+    };
+    shell::listen(name, [&](Request next) { shell::post([&, next = std::move(next)] { take(next); }); });
+    if (!background) take(request);
+
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (window.take(message)) continue;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    shell::stop_listening(name);
+    window.close();
+    tray.reset();
+    model.stop();
+    return 0;
+}

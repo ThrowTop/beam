@@ -5,7 +5,8 @@
 //
 // Needs playwright-core (npm install playwright-core) next to the work folder or in NODE_PATH, and
 // its Chromium (npx playwright-core install chromium-headless-shell),
-// or BROWSER=<path of a Chromium>.
+// or BROWSER=<path of a Chromium>. MANY=1 adds a folder of 5,000 files. For example, in build/link-test:
+//   npm install playwright-core && mkdir work && node ../../tests/link_test.mjs ../release/beam.exe work
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";

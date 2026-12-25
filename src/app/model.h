@@ -1,0 +1,139 @@
+#pragma once
+// What beam does and what the window shows of it. Main thread only.
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "config.h"
+#include "discovery.h"
+#include "node.h"
+#include "shell.h"
+#include "transfers.h"
+#include "web_link.h"
+
+namespace beam {
+
+// Two PCs being paired over the local network. Both show the number; each owner's click pairs one side.
+struct Pairing {
+    Peer peer;
+    std::string number;
+    bool incoming = false;  // The other PC asked.
+    bool allowed = false;   // The other PC already accepts this one.
+    bool operator==(const Pairing&) const = default;
+};
+
+// Files anyone with the link can download, until it is stopped or beam quits.
+struct LinkRow {
+    uint64_t id = 0;
+    std::string title;
+    std::string contents;  // "3 files, 20 MB"
+    std::string url;
+    ShareState state;
+    bool operator==(const LinkRow&) const = default;
+};
+
+struct Preferences {
+    std::string name;
+    std::filesystem::path folder;
+    bool visible = true;
+    bool notify = true;
+    bool at_sign_in = false;
+    bool send_to = true;
+    bool filey = false;
+    bool has_filey = false;
+    bool operator==(const Preferences&) const = default;
+};
+
+class Model {
+public:
+    std::function<void()> on_change;  // Something below changed.
+    std::function<void()> on_ask;     // The owner has to look: `pairing` has a question.
+    std::function<void(const std::string& title, const std::string& text, std::function<void()> on_click)> on_notify;
+    std::function<bool()> watching;   // Whether the owner looks at the window.
+
+    std::vector<Peer> peers;
+    std::vector<TransferRow> rows;  // Newest first
+    std::vector<LinkRow> links;     // Newest first
+    bool reachable = false;
+    std::string problem;
+    std::vector<Peer> nearby;  // On this network and not paired
+    std::optional<Pairing> pairing;
+    Preferences preferences;
+
+    // `test`: leave Windows alone (menus, sign-in, clipboard, notifications) and print instead.
+    bool start(Config config, bool test, std::string& error);
+    void stop();
+
+    std::string code() const { return to_code(config_->public_key()); }
+    std::string folder() const { return to_utf8(config_->folder().native()); }
+    std::string peer_name(const Key& key) const;
+
+    // Returns what is wrong, or an empty string.
+    std::string pair(const std::string& code, const std::string& name);
+    void unpair(const std::string& name);
+    void start_pairing(const Peer& peer);
+    void confirm_pairing();
+    void cancel_pairing();
+
+    // Each takes effect at once.
+    void refresh();  // `beam.exe` may have changed the settings.
+    bool set_name(const std::string& name);  // False: other PCs would not take it.
+    void set_folder(std::filesystem::path folder);
+    void set_peer_folder(const Key& peer, std::filesystem::path folder);  // Empty: the default.
+    void set_visible(bool on);
+    void set_notify(bool on);
+    void set_at_sign_in(bool on);
+    void set_send_to(bool on);
+    void set_filey(bool on);
+
+    void send(const Key& peer, std::vector<std::string> paths);
+    void share(std::vector<std::string> paths);  // Makes a link and copies it.
+    void stop_sharing(uint64_t link);
+    void handle(const shell::Request& request);
+    void cancel(uint64_t transfer);
+    void clear_finished();
+    void copy(const std::string& text);
+    // Asks for files, or a folder, in another process that then hands them over as a request.
+    void choose(shell::Request::Kind kind, const std::string& peer, bool folder, void* window);
+
+private:
+    void collect_files(std::vector<std::string> paths, std::function<void(std::vector<SourceFile>)> then);
+    void show(const TransferRow& row);
+    void notify(const TransferRow& row);
+    void change(const std::function<void(Config&)>& edit);
+    void preferences_changed();
+    void announce();
+    void peers_changed();
+    void update_menus();
+    void changed() { if (on_change) on_change(); }
+    void found_changed();
+    void asked_by(const Key& key);
+    void allowed_by(const Key& key);
+    void stop_asking(const Key& key);
+
+    std::unique_ptr<Config> config_;
+    std::unique_ptr<Node> node_;
+    // Saying goodbye to the network takes a moment, so discovery starts and ends on other threads.
+    struct Presence {
+        std::mutex mutex;
+        std::string name;  // Empty: hidden, and it does not search either.
+        std::string started;
+        std::unique_ptr<Discovery> discovery;
+    };
+    std::shared_ptr<Presence> presence_ = std::make_shared<Presence>();
+    std::vector<Peer> found_;
+    std::map<Key, uint64_t> asking_;  // Transfers without files, until the other PC accepts one.
+    std::vector<Key> declined_;       // Until beam restarts
+    std::map<uint64_t, std::unique_ptr<Share>> shares_;  // By LinkRow::id
+    uint64_t last_link_ = 0;
+    std::vector<uint64_t> cancelled_;
+    bool test_ = false;
+    bool at_sign_in_ = false;
+};
+
+}  // namespace beam

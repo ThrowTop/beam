@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <utility>
 
 #include "files.h"
 
@@ -18,6 +19,8 @@ namespace beam {
 namespace {
 
 constexpr wchar_t kService[] = L"_beam._udp.local";
+constexpr uint64_t kAnnouncing = 2500;  // Milliseconds from registering to the second of Windows' two announcements
+constexpr uint64_t kLookAgain = 5 * 60 * 1000;  // Milliseconds. A PC that changes its name says goodbye first.
 
 std::wstring computer_name(COMPUTER_NAME_FORMAT format) {
     wchar_t name[256];
@@ -36,6 +39,11 @@ std::string property(const DNS_SERVICE_INSTANCE& instance, std::wstring_view key
 std::string pc_name() {
     const std::string name = to_utf8(computer_name(ComputerNamePhysicalDnsHostname));
     return name.empty() ? "PC" : name;
+}
+
+bool usable_name(const std::string& name) {
+    const auto file = safe_relative_path(name);
+    return file && !file->has_parent_path() && name.size() <= 63;
 }
 
 std::string pair_number(const Key& a, const Key& b) {
@@ -64,10 +72,24 @@ struct Discovery::State {
     std::function<void(std::vector<Peer>)> on_change;
     std::map<std::wstring, Peer> found;  // By service instance
 
+    // Windows goes on asking the network, on threads of its own, until a lookup is cancelled.
+    struct Lookup {
+        State* state;
+        std::wstring name;
+        DNS_SERVICE_CANCEL cancel{};
+        bool running = false;
+        bool answered = false;
+        bool outdated = false;  // The PC said goodbye since: what comes now is old.
+        bool again = false;     // It came back meanwhile.
+        uint64_t started = 0;
+    };
+    std::map<std::wstring, Lookup> lookups;  // By service instance; entries stay where they are.
+
     std::wstring instance_name;
     PDNS_SERVICE_INSTANCE instance = nullptr;
     DNS_SERVICE_REGISTER_REQUEST registration{};
     DNS_SERVICE_CANCEL browsing{};
+    uint64_t announced = 0;
     HANDLE deregistered = nullptr;
 
     void changed() {
@@ -86,6 +108,7 @@ struct Discovery::State {
             const std::wstring name = record->Data.PTR.pNameHost;
             if (record->dwTtl == 0) {  // It said goodbye.
                 std::lock_guard lock(self->mutex);
+                if (const auto it = self->lookups.find(name); it != self->lookups.end()) it->second.outdated = true, it->second.again = false;
                 if (self->found.erase(name)) self->changed();
             } else {
                 self->resolve(name);
@@ -96,34 +119,60 @@ struct Discovery::State {
 
     void resolve(std::wstring name) {
         if (_wcsicmp(name.c_str(), instance_name.c_str()) == 0) return;
+        std::lock_guard lock(mutex);  // Its callback comes on another thread, and waits for `cancel`.
+        Lookup& lookup = lookups.try_emplace(name, this, name).first->second;
+        const uint64_t now = GetTickCount64();
+        if (lookup.running && lookup.outdated) lookup.again = true;
+        if (!on_change || lookup.running || (found.contains(name) && now - lookup.started < kLookAgain)) return;
+        lookup.cancel = {};
+        lookup.answered = lookup.outdated = lookup.again = false;
+        lookup.started = now;
         DNS_SERVICE_RESOLVE_REQUEST request{};
         request.Version = DNS_QUERY_REQUEST_VERSION1;
         request.QueryName = name.data();
         request.pResolveCompletionCallback = on_resolve;
-        request.pQueryContext = this;
-        DNS_SERVICE_CANCEL cancel{};
-        DnsServiceResolve(&request, &cancel);
+        request.pQueryContext = &lookup;
+        lookup.running = DnsServiceResolve(&request, &lookup.cancel) == DNS_REQUEST_PENDING;
     }
 
     static void WINAPI on_resolve(DWORD status, void* context, PDNS_SERVICE_INSTANCE instance) {
-        auto* self = static_cast<State*>(context);
-        if (status == ERROR_SUCCESS && instance && instance->pszInstanceName) {
+        auto& lookup = *static_cast<Lookup*>(context);
+        State& self = *lookup.state;
+        std::lock_guard lock(self.mutex);
+        if (status == ERROR_SUCCESS && !lookup.outdated && instance && instance->pszInstanceName) {
             const std::optional<Key> key = from_code(property(*instance, L"key"));
             std::string name = property(*instance, L"name");
-            // It is shown, and becomes a file name in Send to.
-            const auto file = safe_relative_path(name);
-            if (!file || file->has_parent_path() || name.size() > 63) name = "PC";
-            std::lock_guard lock(self->mutex);
-            if (key && *key != self->own) {
+            if (!usable_name(name)) name = "PC";
+            if (key && *key != self.own) {
                 const Peer peer{*key, name};
-                Peer& known = self->found[instance->pszInstanceName];
+                Peer& known = self.found[instance->pszInstanceName];
                 if (known != peer) {
                     known = peer;
-                    self->changed();
+                    self.changed();
                 }
             }
         }
         if (instance) DnsServiceFreeInstance(instance);
+        // Not from here: ending a lookup may wait for this very call.
+        if (status != ERROR_CANCELLED && lookup.running && !std::exchange(lookup.answered, true) &&
+            !TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* ended) { end(*static_cast<Lookup*>(ended)); }, &lookup, nullptr))
+            lookup.answered = false;
+    }
+
+    static void end(Lookup& lookup) {
+        DNS_SERVICE_CANCEL cancel;
+        {
+            std::lock_guard lock(lookup.state->mutex);
+            if (!lookup.running) return;
+            cancel = lookup.cancel;
+        }
+        DnsServiceResolveCancel(&cancel);
+        {
+            std::lock_guard lock(lookup.state->mutex);
+            lookup.running = false;
+            if (!lookup.again) return;
+        }
+        lookup.state->resolve(lookup.name);
     }
 
     static void WINAPI on_registered(DWORD, void*, PDNS_SERVICE_INSTANCE instance) {
@@ -134,9 +183,9 @@ struct Discovery::State {
         SetEvent(static_cast<State*>(context)->deregistered);
     }
 
-    bool advertise() {
+    bool advertise(const std::string& shown_name) {
         const std::wstring host = computer_name(ComputerNamePhysicalDnsHostname) + L".local";
-        const std::wstring key = to_wide(to_code(own)), name = to_wide(pc_name());
+        const std::wstring key = to_wide(to_code(own)), name = to_wide(shown_name);
         const wchar_t* keys[] = {L"key", L"name"};
         const wchar_t* values[] = {key.c_str(), name.c_str()};
         // The port is unused: connections go by key through the DHT.
@@ -146,20 +195,21 @@ struct Discovery::State {
         registration.pServiceInstance = instance;
         registration.pRegisterCompletionCallback = on_registered;
         registration.pQueryContext = this;
+        announced = GetTickCount64();
         if (DnsServiceRegister(&registration, nullptr) == DNS_REQUEST_PENDING) return true;
         DnsServiceFreeInstance(std::exchange(instance, nullptr));
         return false;
     }
 };
 
-std::unique_ptr<Discovery> Discovery::start(const Key& own, bool visible, std::function<void(std::vector<Peer>)> on_change,
-                                            std::string& error) {
+std::unique_ptr<Discovery> Discovery::start(const Key& own, const std::string& name,
+                                            std::function<void(std::vector<Peer>)> on_change, std::string& error) {
     auto* state = new State;
     state->own = own;
     state->on_change = std::move(on_change);
     state->instance_name = to_wide(to_code(own).substr(0, 16)) + L"." + kService;
     auto discovery = std::unique_ptr<Discovery>(new Discovery(state));
-    if (visible && !state->advertise()) {
+    if (!name.empty() && !state->advertise(name)) {
         error = "This PC cannot be found on the local network.";
         return nullptr;
     }
@@ -182,8 +232,17 @@ Discovery::~Discovery() {
         state_->on_change = nullptr;
     }
     if (state_->browsing.reserved) DnsServiceBrowseCancel(&state_->browsing);
+    std::vector<State::Lookup*> open;
+    {
+        std::lock_guard lock(state_->mutex);
+        for (auto& [name, lookup] : state_->lookups)
+            if (lookup.running && !std::exchange(lookup.answered, true)) open.push_back(&lookup);
+    }
+    for (State::Lookup* lookup : open) State::end(*lookup);
     if (!state_->instance) return;
     // Tells the others it is gone; otherwise they list it for up to an hour.
+    // Between the two announcements the goodbye is lost, and the second one brings this PC back.
+    if (const uint64_t passed = GetTickCount64() - state_->announced; passed < kAnnouncing) Sleep(DWORD(kAnnouncing - passed));
     state_->deregistered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     state_->registration.pRegisterCompletionCallback = State::on_deregistered;
     if (DnsServiceDeRegister(&state_->registration, nullptr) == DNS_REQUEST_PENDING) WaitForSingleObject(state_->deregistered, 1500);

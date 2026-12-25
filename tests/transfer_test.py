@@ -98,6 +98,10 @@ def folder():
     assert a.run("send", "b", tree / "one.txt").returncode == 0
     assert (b.inbox / "one.txt").stat().st_size == 5 and (b.inbox / "one (2).txt").stat().st_size == 6
     assert not (b.inbox / ".beam").exists(), "partial files left"
+    with open(b.root / "home" / "config.txt", "a", encoding="utf8") as config:  # As the app does while it runs
+        config.write(f"peer-folder {a.code} {b.root / 'only a'}\n")
+    assert a.run("send", "b", tree / "one.txt").returncode == 0
+    assert (b.root / "only a" / "one.txt").stat().st_size == 6, "not in the folder for this PC"
     b.kill()
 
 

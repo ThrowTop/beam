@@ -1,0 +1,396 @@
+#include "model.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+#include "menus.h"
+
+namespace beam {
+
+namespace {
+
+uint64_t now_ms() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+std::string trimmed(const std::string& text) {
+    const size_t begin = text.find_first_not_of(" \t\r\n");
+    return begin == std::string::npos ? "" : text.substr(begin, text.find_last_not_of(" \t\r\n") - begin + 1);
+}
+
+}  // namespace
+
+bool Model::start(Config config, bool test, std::string& error) {
+    config_ = std::make_unique<Config>(std::move(config));
+    test_ = test;
+
+    // The network thread's own copy; the file is what both sides share.
+    auto network_config = std::make_shared<Config>(*config_);
+    auto transfers = std::make_shared<Transfers>();
+    NodeOptions options;
+    options.seed = config_->seed();
+    options.receive = true;
+    options.keep_trying = true;
+    options.is_paired = [network_config](const Key& key) {
+        network_config->reload();
+        return network_config->find(key) != nullptr;
+    };
+    options.folder = [network_config](const Key& key) {
+        network_config->reload();
+        return network_config->folder_for(key);
+    };
+    options.on_event = [this, transfers](const Event& event) {
+        if (event.kind == Event::Kind::Listening) shell::post([this] {
+            reachable = true;
+            changed();
+        });
+        if (event.kind == Event::Kind::Refused) shell::post([this, key = event.peer] { asked_by(key); });
+        if (event.kind == Event::Kind::SendFinished && event.total_files == 0)
+            shell::post([this, key = event.peer] { allowed_by(key); });
+        if (auto row = transfers->apply(event, now_ms())) shell::post([this, row = std::move(*row)] {
+            show(row);
+            notify(row);
+        });
+    };
+    node_ = Node::start(std::move(options), error);
+    if (!node_) return false;
+    at_sign_in_ = !test_ && shell::starts_at_sign_in();
+    preferences_changed();
+    announce();
+    peers_changed();
+    return true;
+}
+
+// Follows the name and visibility. Whichever thread comes last applies the newest.
+void Model::announce() {
+    {
+        std::lock_guard lock(presence_->mutex);
+        presence_->name = config_->visible() ? config_->name() : "";
+    }
+    std::thread([this, presence = presence_, key = config_->public_key()] {
+        std::lock_guard lock(presence->mutex);
+        if (presence->name == presence->started) return;
+        presence->started = presence->name;
+        presence->discovery.reset();
+        if (presence->name.empty()) return;
+        std::string unused;  // Without discovery, codes still work; the sheet then finds nothing.
+        presence->discovery = Discovery::start(key, presence->name, [this](std::vector<Peer> found) {
+            shell::post([this, found = std::move(found)] {
+                if (!config_->visible()) return;
+                found_ = found;
+                found_changed();
+            });
+        }, unused);
+    }).detach();
+}
+
+void Model::stop() {
+    {
+        std::lock_guard lock(presence_->mutex);
+        presence_->started = presence_->name;  // A thread still to come has nothing to do.
+        presence_->discovery.reset();
+    }
+    shares_.clear();
+    node_.reset();
+}
+
+std::string Model::peer_name(const Key& key) const {
+    const Peer* peer = config_->find(key);
+    return peer ? peer->name : "Removed PC";
+}
+
+std::string Model::pair(const std::string& code, const std::string& name) {
+    const std::optional<Key> key = from_code(trimmed(code));
+    const std::string label = trimmed(name);
+    if (!key) return "That is not a beam code. It has 64 characters, 0-9 and a-f.";
+    if (*key == config_->public_key()) return "That is this PC's own code. Use the code from the other PC.";
+    if (label.empty()) return "Give the PC a name.";
+    // It becomes the name of a Send to entry.
+    const auto file = safe_relative_path(label);
+    if (!file || file->has_parent_path()) return "The name cannot contain \\ / : * ? \" < > |";
+    config_->reload();
+    config_->pair({*key, label});
+    if (!config_->save()) return "The settings could not be saved.";
+    peers_changed();
+    return {};
+}
+
+void Model::unpair(const std::string& name) {
+    config_->reload();
+    if (const Peer* peer = config_->find(name)) stop_asking(peer->key);
+    if (!config_->unpair(name) || !config_->save()) return;
+    peers_changed();
+}
+
+void Model::peers_changed() {
+    peers = config_->peers();
+    found_changed();
+    update_menus();
+}
+
+void Model::update_menus() {
+    std::vector<std::string> arguments = {"--menus"};
+    if (test_) arguments.insert(arguments.begin(), {"--home", to_utf8(config_->home().native())});
+    shell::run_self(arguments);
+}
+
+void Model::refresh() {
+    config_->reload();
+    peers = config_->peers();
+    preferences_changed();
+}
+
+void Model::preferences_changed() {
+    std::error_code error;
+    preferences = Preferences{.name = config_->name(), .folder = config_->folder(), .visible = config_->visible(),
+                              .notify = config_->notify(), .at_sign_in = at_sign_in_, .send_to = config_->send_to(),
+                              .filey = config_->filey(),
+                              .has_filey = std::filesystem::is_directory(menu_places(config_->home(), test_).filey, error)};
+    changed();
+}
+
+void Model::change(const std::function<void(Config&)>& edit) {
+    config_->reload();
+    edit(*config_);
+    problem = config_->save() ? "" : "The settings could not be saved.";
+    peers = config_->peers();
+    preferences_changed();
+}
+
+bool Model::set_name(const std::string& name) {
+    const std::string label = trimmed(name);
+    if (label == config_->name()) return true;
+    if (!label.empty() && !usable_name(label)) return false;
+    change([&](Config& config) { config.set_name(label); });
+    announce();
+    return true;
+}
+
+void Model::set_folder(std::filesystem::path folder) {
+    change([&](Config& config) { config.set_folder(folder); });
+}
+
+void Model::set_peer_folder(const Key& peer, std::filesystem::path folder) {
+    change([&](Config& config) { config.set_folder_for(peer, folder); });
+}
+
+void Model::set_visible(bool on) {
+    change([&](Config& config) { config.set_visible(on); });
+    if (!on) found_.clear();
+    found_changed();
+    announce();
+}
+
+void Model::set_notify(bool on) {
+    change([&](Config& config) { config.set_notify(on); });
+}
+
+void Model::set_at_sign_in(bool on) {
+    if (!test_) shell::set_starts_at_sign_in(on);
+    at_sign_in_ = test_ ? on : shell::starts_at_sign_in();
+    preferences_changed();
+}
+
+void Model::set_send_to(bool on) {
+    change([&](Config& config) { config.set_send_to(on); });
+    update_menus();
+}
+
+void Model::set_filey(bool on) {
+    change([&](Config& config) { config.set_filey(on); });
+    update_menus();
+}
+
+// Not while the owner looks at beam: the window shows the transfer.
+void Model::notify(const TransferRow& row) {
+    const bool ended = row.status == TransferRow::Status::Done || row.status == TransferRow::Status::Failed;
+    if (!row.incoming || !ended || row.stored.empty() || watching()) return;
+    config_->reload();
+    if (!config_->notify()) return;
+    const std::string text = "From " + peer_name(row.peer) + ". " + row.detail;
+    if (!test_) {
+        on_notify(row.title, text, [path = row.stored] { shell::show_in_folder(path); });
+    } else {  // A test: no notification on the owner's screen.
+        std::printf("Notification: %s. %s\n", row.title.c_str(), text.c_str());
+        std::fflush(stdout);
+    }
+}
+
+void Model::found_changed() {
+    std::vector<Peer> list = found_;
+    std::erase_if(list, [&](const Peer& peer) { return config_->find(peer.key) != nullptr; });
+    nearby = std::move(list);
+    changed();
+}
+
+void Model::start_pairing(const Peer& peer) {
+    pairing = Pairing{.peer = peer, .number = pair_number(config_->public_key(), peer.key)};
+    // The other PC refuses it, and its beam asks its owner about us.
+    if (!asking_.contains(peer.key)) asking_[peer.key] = node_->send(peer.key, {});
+    changed();
+}
+
+// Only a PC that also shows itself on this network may ask: a stranger elsewhere cannot.
+void Model::asked_by(const Key& key) {
+    if (pairing) return;  // One at a time; the other PC keeps asking.
+    if (std::ranges::contains(declined_, key) || config_->find(key)) return;
+    const auto it = std::ranges::find(found_, key, &Peer::key);
+    if (it == found_.end()) return;
+    pairing = Pairing{.peer = *it, .number = pair_number(config_->public_key(), key), .incoming = true};
+    on_ask();
+}
+
+void Model::allowed_by(const Key& key) {
+    asking_.erase(key);
+    if (!pairing || pairing->peer.key != key) return;
+    pairing->allowed = true;
+    changed();
+}
+
+void Model::stop_asking(const Key& key) {
+    const auto it = asking_.find(key);
+    if (it == asking_.end()) return;
+    node_->cancel(it->second);
+    asking_.erase(it);
+}
+
+// An outgoing request goes on until the other PC accepts, so the clicks can come in any order.
+void Model::confirm_pairing() {
+    if (!pairing) return;
+    const Pairing current = *std::exchange(pairing, std::nullopt);
+    config_->reload();
+    // pair() replaces a PC with the same name, which must stay the owner's choice.
+    std::string name = current.peer.name;
+    for (int i = 2; config_->find(name); ++i) name = current.peer.name + " " + std::to_string(i);
+    config_->pair({current.peer.key, name});
+    problem = config_->save() ? "" : "The settings could not be saved.";
+    peers_changed();
+}
+
+void Model::cancel_pairing() {
+    if (!pairing) return;
+    if (pairing->incoming) declined_.push_back(pairing->peer.key);
+    else stop_asking(pairing->peer.key);
+    pairing.reset();
+    changed();
+}
+
+void Model::collect_files(std::vector<std::string> paths, std::function<void(std::vector<SourceFile>)> then) {
+    // Listing a big folder takes a while.
+    std::thread([this, paths = std::move(paths), then = std::move(then)] {
+        std::vector<std::filesystem::path> items;
+        for (const std::string& path : paths) items.emplace_back(to_wide(path));
+        std::vector<std::string> errors;
+        std::vector<SourceFile> files = collect(items, errors);
+        if (files.empty() && errors.empty()) errors.push_back("There are no files in it.");
+        shell::post([this, then, files = std::move(files), errors = std::move(errors)] {
+            problem = errors.empty() ? "" : "Not sent: " + errors.front() + (errors.size() > 1 ? " (and more)" : "");
+            changed();
+            if (!files.empty() && node_) then(files);
+        });
+    }).detach();
+}
+
+void Model::send(const Key& peer, std::vector<std::string> paths) {
+    collect_files(std::move(paths), [this, peer](std::vector<SourceFile> files) { node_->send(peer, std::move(files)); });
+}
+
+void Model::share(std::vector<std::string> paths) {
+    collect_files(std::move(paths), [this](std::vector<SourceFile> files) {
+        LinkRow row;
+        row.id = ++last_link_;
+        uint64_t size = 0;
+        for (const SourceFile& file : files) {
+            const std::string item = file.name.substr(0, file.name.find('/'));
+            if (row.title.empty()) row.title = item;
+            else if (row.title != item && !row.title.ends_with(" and more")) row.title += " and more";
+            size += file.size;
+        }
+        row.contents = (files.size() == 1 ? std::string("1 file") : std::to_string(files.size()) + " files") + ", " + size_text(double(size));
+        std::string error;
+        auto share = Share::start(std::move(files), [this, id = row.id](const ShareState& state) {
+            shell::post([this, id, state] {
+                const auto it = std::ranges::find(links, id, &LinkRow::id);
+                if (it == links.end()) return;
+                it->state = state;
+                changed();
+            });
+        }, error);
+        if (!share) {
+            problem = "No link: " + error + ".";
+            changed();
+            return;
+        }
+        row.url = share->url();
+        shares_[row.id] = std::move(share);
+        copy(row.url);
+        links.insert(links.begin(), std::move(row));
+        changed();
+    });
+}
+
+void Model::stop_sharing(uint64_t link) {
+    // Ending a connection to the server can take a moment.
+    if (auto it = shares_.find(link); it != shares_.end()) {
+        std::thread([share = std::shared_ptr<Share>(std::move(it->second))]() mutable { share.reset(); }).detach();
+        shares_.erase(it);
+    }
+    std::erase_if(links, [&](const LinkRow& row) { return row.id == link; });
+    changed();
+}
+
+void Model::handle(const shell::Request& request) {
+    using Kind = shell::Request::Kind;
+    if (request.paths.empty()) return;
+    config_->reload();
+    if (request.kind == Kind::Link) {
+        share(request.paths);
+    } else if (request.kind == Kind::Folder) {
+        if (request.peer.empty()) set_folder(to_wide(request.paths.front()));
+        else if (const auto key = from_code(request.peer)) set_peer_folder(*key, to_wide(request.paths.front()));
+    } else if (const Peer* peer = config_->find(request.peer)) {
+        send(peer->key, request.paths);
+    } else {
+        problem = "No paired PC is called " + request.peer + ".";
+        changed();
+    }
+}
+
+void Model::choose(shell::Request::Kind kind, const std::string& peer, bool folder, void* window) {
+    std::vector<std::string> arguments = {"--choose", folder ? "folder" : "files", std::to_string(int(kind)),
+                                          std::to_string(reinterpret_cast<uintptr_t>(window)), peer};
+    if (test_) arguments.insert(arguments.begin(), {"--home", to_utf8(config_->home().native())});
+    shell::run_self(arguments);
+}
+
+void Model::copy(const std::string& text) {
+    if (!test_) return shell::copy_text(text);
+    std::puts(text.c_str());  // A test: the owner's clipboard is not ours to change.
+    std::fflush(stdout);
+}
+
+void Model::cancel(uint64_t transfer) {
+    node_->cancel(transfer);
+    cancelled_.push_back(transfer);  // An update can still be on its way here.
+    std::erase_if(rows, [&](const TransferRow& row) { return row.id == transfer; });
+    changed();
+}
+
+void Model::clear_finished() {
+    std::erase_if(rows, [](const TransferRow& row) {
+        return row.status == TransferRow::Status::Done || row.status == TransferRow::Status::Failed;
+    });
+    changed();
+}
+
+void Model::show(const TransferRow& row) {
+    if (std::ranges::contains(cancelled_, row.id)) return;
+    const auto it = std::ranges::find(rows, row.id, &TransferRow::id);
+    if (it != rows.end()) *it = row;
+    else rows.insert(rows.begin(), row);
+    changed();
+}
+
+}  // namespace beam
