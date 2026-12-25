@@ -25,7 +25,11 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (Explorer's Send to and
   Filey's `Actions.conf`), `shell` (the rest of Windows).
 - In Filey's `Actions.conf` only the lines between beam's two comments are beam's; never touch the others.
-- `assets/icon.png` is the icon at 256 px, `assets/beam.ico` holds it at all sizes; replace both together.
+- The icon is the window's light: orange, falling from the top edge of a near-black tile past its bottom, in a fine
+  gradient from a hot middle to a clear edge (owner).
+  `assets/icon.png` is it at 256 px, `assets/beam.ico` at all sizes; replace both together. They are drawn with an
+  AppleUIKit icon composer, as in the owner's other apps; no icon tools in this repository (owner). `draw_sign`
+  in `tray.cpp` draws the tray's.
 - Test the window with `--home <test folder>`: it then opens on the second monitor without taking the
   front, Windows is left alone, and links and notifications are printed. Folders `SendTo` and `Filey` in
   the test folder stand in for the real ones. Click with posted messages (`WM_LBUTTONDOWN`/`UP`, client

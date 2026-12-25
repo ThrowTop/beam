@@ -14,7 +14,7 @@ namespace {
 
 constexpr UINT kTrayMessage = WM_APP + 1;
 
-// beam's sign, a source and its light, in one colour that fades out.
+// beam's sign, light from the top edge, brightest in the middle, in one colour.
 HICON draw_sign(int size, COLORREF color) {
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(BITMAPINFOHEADER), size, -size, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
@@ -26,13 +26,10 @@ HICON draw_sign(int size, COLORREF color) {
         for (int x = 0; x < size; ++x) {
             float light = 0;
             for (int i = 0; i < kSamples * kSamples; ++i) {
-                const float px = (float(x) + (float(i % kSamples) + 0.5f) / kSamples) / float(size) - 0.24f;
-                const float py = (float(y) + (float(i / kSamples) + 0.5f) / kSamples) / float(size) - 0.76f;
-                const float along = (px - py) * 0.7071f, across = std::abs(px + py) * 0.7071f;
-                const float distance = std::sqrt(px * px + py * py);
-                if (distance < 0.19f) light += 1;
-                else if (distance > 0.27f && distance < 0.98f && along > 0 && across < 0.06f + 0.36f * along)
-                    light += 0.9f - 0.65f * (distance - 0.27f) / 0.71f;
+                const float px = (float(x) + (float(i % kSamples) + 0.5f) / kSamples) / float(size);
+                const float py = (float(y) + (float(i / kSamples) + 0.5f) / kSamples) / float(size);
+                const float side = std::abs(px - 0.5f) / (0.14f + 0.36f * py);  // 0 in the middle of the light, 1 at its edge
+                if (side < 1) light += (1 - 0.6f * side * side) * (1 - 0.55f * py);
             }
             const DWORD alpha = DWORD(255 * light / (kSamples * kSamples) + 0.5f);
             pixels[y * size + x] = alpha << 24 | DWORD(GetRValue(color)) << 16 | DWORD(GetGValue(color)) << 8 | GetBValue(color);

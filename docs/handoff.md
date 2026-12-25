@@ -19,11 +19,12 @@ ends: the present only, no history. Updated 2026-12-25.
   notifications, start at sign-in, hiding from the local network, and entries in Explorer's Send to and in
   Filey's menus. The Filey entries are lines in its `Actions.conf`, set and removed by the switch. A
   hidden PC neither searches nor announces itself, and "Add a PC" then opens the code form.
-- **Icon:** the spotlight, picked by the owner; the tray shows the same sign, drawn by beam. The owner
-  rejected the paper plane (Telegram) and radio waves (the volume icon), and wants icons
-  plain: one shape, one soft gradient, no glow or effects.
+- **Icon:** the window's light from above, orange on near-black, past the bottom edge, in a fine gradient; picked by the
+  owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
+  soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures. v0.1.0 on
+  GitHub has the old blue one.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.0, not signed. beam does not update itself.
-- **Installed:** the PC runs v0.1.0, with the Filey entries on. The laptop still has the build before it (same
+- **Installed:** the PC runs v0.1.0 plus the new icon, with the Filey entries on. The laptop still has the build before it (same
   protocol, but 70 wakeups a second after 20 minutes): it was asleep, update it.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
