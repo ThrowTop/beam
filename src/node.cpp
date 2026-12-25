@@ -1,0 +1,675 @@
+#include "node.h"
+
+#include <uv.h>  // Brings in winsock2.h and windows.h in the right order.
+
+#include <hyperdht/hyperdht.h>
+#include <sodium.h>
+
+#include <algorithm>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+namespace beam {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// Wire format, version 1. Each message is one encrypted stream frame: a type byte, then its fields,
+// little-endian. One file at a time: Offer, Accept, Begin, Data..., End or Cancel. The receiver ends
+// every offer with exactly one Have, Stored or Refuse, and the sender waits for it before the next
+// Offer; a Refuse can come at any point after the Offer. The stream already authenticates every byte; the only hash is over the part
+// a resumed file already has, which shows it is still the same file.
+constexpr uint8_t kVersion = 1;
+enum class Type : uint8_t {
+    Offer = 1,   // version u8, size u64, modified u64, name (UTF-8)
+    Accept = 2,  // offset u64, hash[32] of the bytes before it
+    Have = 3,    // the receiver already has this file
+    Refuse = 4,  // reason (UTF-8); the receiver ignores this file's remaining data
+    Begin = 5,   // offset u64: the accepted one, or 0 when the hash did not match
+    Data = 6,    // bytes
+    End = 7,
+    Stored = 8,
+    Cancel = 9,  // the sender gives up on this file; answered with Refuse
+};
+
+constexpr size_t kChunk = 64 * 1024;
+constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libudx's 4 MiB window.
+constexpr uint64_t kRetryDelay = 2000;
+constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
+
+class Writer {
+public:
+    explicit Writer(Type type) { bytes_.push_back(uint8_t(type)); }
+    Writer& u8(uint8_t value) { bytes_.push_back(value); return *this; }
+    Writer& u64(uint64_t value) {
+        for (int i = 0; i < 8; ++i) bytes_.push_back(uint8_t(value >> (8 * i)));
+        return *this;
+    }
+    Writer& bytes(const void* data, size_t size) {
+        const auto* begin = static_cast<const uint8_t*>(data);
+        bytes_.insert(bytes_.end(), begin, begin + size);
+        return *this;
+    }
+    Writer& text(std::string_view text) { return bytes(text.data(), text.size()); }
+    const std::vector<uint8_t>& data() const { return bytes_; }
+
+private:
+    std::vector<uint8_t> bytes_;
+};
+
+class Reader {
+public:
+    Reader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+    uint8_t u8() { return take(1) ? data_[-1] : 0; }
+    uint64_t u64() {
+        uint64_t value = 0;
+        if (take(8))
+            for (int i = 0; i < 8; ++i) value |= uint64_t(data_[i - 8]) << (8 * i);
+        return value;
+    }
+    Hash hash() {
+        Hash value{};
+        if (take(value.size())) std::memcpy(value.data(), data_ - value.size(), value.size());
+        return value;
+    }
+    std::string text() {
+        std::string value(reinterpret_cast<const char*>(data_), size_);
+        take(size_);
+        return value;
+    }
+    bool complete() const { return ok_ && size_ == 0; }
+
+private:
+    bool take(size_t count) {
+        if (!ok_ || size_ < count) return ok_ = false;
+        data_ += count;
+        size_ -= count;
+        return true;
+    }
+    const uint8_t* data_;
+    size_t size_;
+    bool ok_ = true;
+};
+
+struct Retry;
+
+// One send() call. Lives across reconnects.
+struct Job {
+    Key peer{};
+    std::vector<SourceFile> files;
+    size_t index = 0;
+    int failures = 0;
+    Retry* retry = nullptr;
+};
+
+struct Retry {
+    uv_timer_t timer{};
+    Node::Impl* self = nullptr;
+    std::shared_ptr<Job> job;
+    std::string reason;
+};
+
+// One connection. Kept alive by Impl::links and by hashing in progress.
+struct Link : std::enable_shared_from_this<Link> {
+    Node::Impl* node = nullptr;
+    hyperdht_stream_t* stream = nullptr;  // Null once closed.
+    Key peer{};
+    std::shared_ptr<Job> job;  // Set when we send, null when we receive.
+
+    File file;
+    fs::path partial;  // Receiving
+    fs::path target;
+    std::string name;
+    FileInfo info;
+    uint64_t offset = 0;
+    uint64_t accepted = 0;
+    enum class State { Idle, Offered, Hashing, WaitingForBegin, Moving, Ending } state = State::Idle;
+    size_t in_flight = 0;
+    bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
+};
+
+struct HashWork {
+    uv_work_t request{};
+    std::shared_ptr<Link> link;
+    fs::path path;
+    uint64_t size = 0;
+    std::optional<Hash> hash;
+    std::function<void(std::optional<Hash>)> done;
+};
+
+const char* connect_error_text(int error) {
+    switch (error) {
+        case HYPERDHT_ERR_PEER_NOT_FOUND:
+        case HYPERDHT_ERR_NO_ADDRESSES: return "not online";
+        case HYPERDHT_ERR_HOLEPUNCH_FAILED:
+        case HYPERDHT_ERR_HOLEPUNCH_TIMEOUT: return "the two networks do not allow a direct connection";
+        default: return "no answer (is this PC paired there too?)";
+    }
+}
+
+}  // namespace
+
+struct Node::Impl {
+    NodeOptions options;
+    std::thread thread;
+    uv_loop_t loop{};
+    uv_async_t wake{};
+    hyperdht_t* dht = nullptr;
+    std::vector<std::shared_ptr<Link>> links;
+    std::vector<std::shared_ptr<Job>> jobs;
+    bool stopping = false;
+
+    std::mutex mutex;  // Guards the two below.
+    std::vector<std::shared_ptr<Job>> new_jobs;
+    bool stop_requested = false;
+
+    void emit(Event event) {
+        if (options.on_event) options.on_event(event);
+    }
+    void emit(const Link& link, Event::Kind kind, std::string text = {}) {
+        emit({kind, !link.job, link.peer, link.name, std::move(text), link.offset, link.info.size});
+    }
+
+    // Lifecycle
+
+    bool open(std::string& error) {
+        uv_loop_init(&loop);
+        uv_async_init(&loop, &wake, [](uv_async_t* handle) { static_cast<Impl*>(handle->data)->on_wake(); });
+        wake.data = this;
+
+        hyperdht_opts_t dht_options;
+        hyperdht_opts_default(&dht_options);
+        dht_options.use_public_bootstrap = 1;
+        std::memcpy(dht_options.seed, options.seed.data(), options.seed.size());
+        dht_options.seed_is_set = 1;
+        dht = hyperdht_create(&loop, &dht_options);
+        sodium_memzero(dht_options.seed, sizeof dht_options.seed);
+        if (!dht) {
+            error = "cannot start the network";
+        } else if (hyperdht_bind(dht, 0) != 0) {
+            error = "cannot open a UDP port";
+        } else if (options.receive) {
+            hyperdht_keypair_t keypair;
+            hyperdht_default_keypair(dht, &keypair);
+            hyperdht_server_t* server = hyperdht_server_create(dht);
+            hyperdht_server_set_firewall(server, [](const uint8_t* key, const char*, uint16_t, void* self) {
+                Key peer;
+                std::memcpy(peer.data(), key, peer.size());
+                return static_cast<Impl*>(self)->options.is_paired(peer) ? 0 : 1;
+            }, this);
+            hyperdht_server_on_listening(server, [](void* self) {
+                static_cast<Impl*>(self)->emit({.kind = Event::Kind::Listening});
+            }, this);
+            if (hyperdht_server_listen(server, &keypair, [](const hyperdht_connection_t* connection, void* self) {
+                    static_cast<Impl*>(self)->open_link(connection, nullptr);
+                }, this) != 0)
+                error = "cannot listen";
+            hyperdht_keypair_zero(&keypair);
+        }
+        return error.empty();
+    }
+
+    void run() {
+        while (!stopping) uv_run(&loop, UV_RUN_ONCE);
+        drain();
+    }
+
+    // Closing waits for the other side and the DHT. A PC that vanished must not hold up quitting, so
+    // after three seconds the rest is left to process exit.
+    void drain() {
+        for (const auto& link : links)
+            if (link->stream) hyperdht_stream_close(link->stream);
+        for (const auto& job : jobs) stop_retry(*job);
+        if (dht) hyperdht_destroy(dht, nullptr, nullptr);
+        uv_close(reinterpret_cast<uv_handle_t*>(&wake), nullptr);
+        const uint64_t deadline = uv_hrtime() + 3'000'000'000;
+        while (uv_loop_alive(&loop) && uv_hrtime() < deadline) {
+            if (!uv_run(&loop, UV_RUN_NOWAIT)) break;
+            uv_sleep(1);
+        }
+        if (uv_loop_alive(&loop)) return;
+        if (dht) hyperdht_free(dht);
+        dht = nullptr;
+        uv_loop_close(&loop);
+        closed = true;
+    }
+    bool closed = false;
+
+    void on_wake() {
+        std::vector<std::shared_ptr<Job>> added;
+        {
+            std::lock_guard lock(mutex);
+            added.swap(new_jobs);
+            stopping = stop_requested;
+        }
+        if (stopping) return;
+        for (auto& job : added) {
+            jobs.push_back(job);
+            connect(job, {});
+        }
+    }
+
+    // Connections
+
+    struct Dial {
+        Impl* self;
+        std::shared_ptr<Job> job;
+    };
+
+    void connect(const std::shared_ptr<Job>& job, std::string reason) {
+        emit({.kind = Event::Kind::Connecting, .peer = job->peer, .text = std::move(reason)});
+        auto* dial = new Dial{this, job};
+        const int result = hyperdht_connect(dht, job->peer.data(), [](int error, const hyperdht_connection_t* connection, void* data) {
+            const std::unique_ptr<Dial> dial(static_cast<Dial*>(data));
+            if (dial->self->stopping) return;
+            if (error != 0) dial->self->retry(dial->job, connect_error_text(error));
+            else dial->self->open_link(connection, dial->job);
+        }, dial);
+        if (result != 0) {
+            delete dial;
+            retry(job, "cannot connect");
+        }
+    }
+
+    void retry(const std::shared_ptr<Job>& job, std::string reason) {
+        if (stopping) return;
+        if (++job->failures >= kMaxFailures) {
+            finish(job, {.kind = Event::Kind::SendFailed, .peer = job->peer, .text = std::move(reason)});
+            return;
+        }
+        job->retry = new Retry{{}, this, job, std::move(reason)};
+        uv_timer_init(&loop, &job->retry->timer);
+        job->retry->timer.data = job->retry;
+        uv_timer_start(&job->retry->timer, [](uv_timer_t* timer) {
+            auto* retry = static_cast<Retry*>(timer->data);
+            const auto job = retry->job;
+            const std::string reason = retry->reason;
+            Impl* self = retry->self;
+            stop_retry(*job);
+            self->connect(job, reason);
+        }, kRetryDelay, 0);
+    }
+
+    static void stop_retry(Job& job) {
+        if (!job.retry) return;
+        uv_close(reinterpret_cast<uv_handle_t*>(&std::exchange(job.retry, nullptr)->timer),
+                 [](uv_handle_t* handle) { delete static_cast<Retry*>(handle->data); });
+    }
+
+    void finish(const std::shared_ptr<Job>& job, Event event) {
+        std::erase(jobs, job);
+        emit(std::move(event));
+    }
+
+    void open_link(const hyperdht_connection_t* connection, std::shared_ptr<Job> job) {
+        auto link = std::make_shared<Link>();
+        link->node = this;
+        link->job = job;
+        std::memcpy(link->peer.data(), connection->remote_public_key, link->peer.size());
+        links.push_back(link);
+        // Must happen inside the callback that handed us the connection.
+        link->stream = hyperdht_stream_open(dht, connection,
+            [](void* data) {
+                auto* link = static_cast<Link*>(data);
+                link->node->emit(*link, Event::Kind::Connected);
+                if (link->job) link->node->offer_next(*link);
+            },
+            [](const uint8_t* bytes, size_t size, void* data) {
+                const auto link = static_cast<Link*>(data)->shared_from_this();
+                if (link->state != Link::State::Ending) link->node->on_message(*link, bytes, size);
+            },
+            [](void* data) {
+                const auto link = static_cast<Link*>(data)->shared_from_this();
+                link->node->on_closed(link);
+            },
+            link.get());
+        if (!link->stream) {
+            std::erase(links, link);
+            if (job) retry(job, "cannot open the connection");
+        }
+    }
+
+    void on_closed(const std::shared_ptr<Link>& link) {
+        link->stream = nullptr;
+        link->file.close();
+        std::erase(links, link);
+        if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle)
+            emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
+        if (!link->job || link->state == Link::State::Ending) return;
+        retry(link->job, "the connection was lost");
+    }
+
+    void write(Link& link, const Writer& message) {
+        if (link.stream) hyperdht_stream_write(link.stream, message.data().data(), message.data().size());
+    }
+
+    // The other side broke the protocol, or its version is newer.
+    void fail_link(Link& link, std::string reason) {
+        link.file.close();
+        link.state = Link::State::Ending;
+        if (link.job) finish(link.job, {.kind = Event::Kind::SendFailed, .peer = link.peer, .text = std::move(reason)});
+        else emit(link, Event::Kind::FileFailed, std::move(reason));
+        if (link.stream) hyperdht_stream_close(link.stream);
+    }
+
+    void hash_file(Link& link, fs::path path, uint64_t size, std::function<void(std::optional<Hash>)> done) {
+        link.state = Link::State::Hashing;
+        auto* work = new HashWork{{}, link.shared_from_this(), std::move(path), size, {}, std::move(done)};
+        work->request.data = work;
+        uv_queue_work(&loop, &work->request, [](uv_work_t* request) {
+            auto* work = static_cast<HashWork*>(request->data);
+            work->hash = hash_prefix(work->path, work->size);
+        }, [](uv_work_t* request, int) {
+            const std::unique_ptr<HashWork> work(static_cast<HashWork*>(request->data));
+            if (work->link->stream && work->link->state == Link::State::Hashing) work->done(work->hash);
+        });
+    }
+
+    void on_message(Link& link, const uint8_t* data, size_t size) {
+        if (size == 0) return;  // Keep-alive
+        Reader reader(data + 1, size - 1);
+        const bool ok = link.job ? on_answer(link, Type(data[0]), reader)
+                                 : on_request(link, Type(data[0]), reader, data + 1, size - 1);
+        if (!ok && link.state != Link::State::Ending) fail_link(link, "unexpected message (is beam the same version on both PCs?)");
+    }
+
+    // Sending
+
+    void offer_next(Link& link) {
+        Job& job = *link.job;
+        link.file.close();
+        for (; job.index < job.files.size(); ++job.index) {
+            const SourceFile& source = job.files[job.index];
+            link.name = source.name;
+            link.cancelled = false;
+            link.offset = 0;
+            link.info = {source.size, 0};
+            link.file = File::open_read(source.path);
+            if (!link.file) {
+                emit(link, Event::Kind::FileFailed, last_error_text(GetLastError()));
+                continue;
+            }
+            const std::optional<FileInfo> info = link.file.info();
+            if (!info) {
+                emit(link, Event::Kind::FileFailed, "cannot read it");
+                continue;
+            }
+            link.info = *info;
+            link.state = Link::State::Offered;
+            write(link, Writer(Type::Offer).u8(kVersion).u64(info->size).u64(info->modified).text(source.name));
+            return;
+        }
+        link.state = Link::State::Ending;
+        finish(link.job, {.kind = Event::Kind::SendFinished, .peer = link.peer});
+        hyperdht_stream_close(link.stream);
+    }
+
+    void next_file(Link& link) {
+        link.job->failures = 0;
+        ++link.job->index;
+        offer_next(link);
+    }
+
+    bool on_answer(Link& link, Type type, Reader& reader) {
+        switch (type) {
+            case Type::Accept: {
+                const uint64_t offset = reader.u64();
+                const Hash theirs = reader.hash();
+                if (!reader.complete() || link.state != Link::State::Offered || offset > link.info.size) return false;
+                if (offset == 0) {
+                    begin_sending(link, 0);
+                } else {
+                    hash_file(link, link.job->files[link.job->index].path, offset, [this, &link, offset, theirs](std::optional<Hash> ours) {
+                        begin_sending(link, ours == theirs ? offset : 0);
+                    });
+                }
+                return true;
+            }
+            case Type::Have:
+                if (!reader.complete() || link.state != Link::State::Offered) return false;
+                emit(link, Event::Kind::FileSkipped);
+                next_file(link);
+                return true;
+            case Type::Stored:
+                if (!reader.complete() || link.state != Link::State::Idle || link.cancelled) return false;
+                emit(link, Event::Kind::FileDone);
+                next_file(link);
+                return true;
+            case Type::Refuse:
+                if (!link.cancelled) emit(link, Event::Kind::FileFailed, reader.text());
+                next_file(link);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void begin_sending(Link& link, uint64_t offset) {
+        link.offset = offset;
+        link.state = Link::State::Moving;
+        write(link, Writer(Type::Begin).u64(offset));
+        emit(link, Event::Kind::FileStarted);
+        if (!link.file.seek(offset)) {
+            cancel_file(link, "cannot read it");
+            return;
+        }
+        pump(link);
+    }
+
+    void cancel_file(Link& link, std::string reason) {
+        link.cancelled = true;
+        link.state = Link::State::Idle;
+        write(link, Writer(Type::Cancel));
+        emit(link, Event::Kind::FileFailed, std::move(reason));
+    }
+
+    void pump(Link& link) {
+        static thread_local std::vector<uint8_t> chunk(kChunk + 1);
+        chunk[0] = uint8_t(Type::Data);
+        while (link.state == Link::State::Moving && link.offset < link.info.size && link.in_flight < kWindow) {
+            const size_t wanted = size_t(std::min<uint64_t>(kChunk, link.info.size - link.offset));
+            const long long count = link.file.read(chunk.data() + 1, wanted);
+            if (count <= 0) {
+                cancel_file(link, "it changed while it was being sent");
+                return;
+            }
+            struct Sent {
+                std::weak_ptr<Link> link;
+                size_t size;
+            };
+            auto* sent = new Sent{link.weak_from_this(), size_t(count)};
+            const int result = hyperdht_stream_write_with_drain(link.stream, chunk.data(), size_t(count) + 1,
+                [](hyperdht_stream_t*, void* data) {
+                    const std::unique_ptr<Sent> sent(static_cast<Sent*>(data));
+                    const auto link = sent->link.lock();
+                    if (!link || !link->stream) return;
+                    link->in_flight -= sent->size;
+                    link->job->failures = 0;
+                    if (link->state == Link::State::Moving) {
+                        link->node->emit(*link, Event::Kind::FileProgress);
+                        link->node->pump(*link);
+                    }
+                }, sent);
+            if (result < 0) {
+                delete sent;
+                return;  // The stream is closing; on_closed retries.
+            }
+            link.offset += uint64_t(count);
+            link.in_flight += size_t(count);
+        }
+        if (link.state != Link::State::Moving || link.offset < link.info.size) return;
+        if (link.file.info() != link.info) {
+            cancel_file(link, "it changed while it was being sent");
+            return;
+        }
+        link.state = Link::State::Idle;
+        write(link, Writer(Type::End));
+    }
+
+    // Receiving
+
+    bool on_request(Link& link, Type type, Reader& reader, const uint8_t* bytes, size_t size) {
+        switch (type) {
+            case Type::Offer: {
+                if (link.state != Link::State::Idle) return false;
+                const uint8_t version = reader.u8();
+                const uint64_t file_size = reader.u64();
+                const uint64_t modified = reader.u64();
+                link.name = reader.text();
+                link.info = {file_size, modified};
+                link.offset = 0;
+                if (version != kVersion || !reader.complete()) return false;
+                on_offer(link);
+                return true;
+            }
+            case Type::Begin: {
+                if (link.state == Link::State::Idle) return true;
+                const uint64_t offset = reader.u64();
+                if (!reader.complete() || link.state != Link::State::WaitingForBegin) return false;
+                if (offset != 0 && offset != link.accepted) return false;
+                link.offset = offset;
+                link.state = Link::State::Moving;
+                emit(link, Event::Kind::FileStarted);
+                if (!link.file.truncate(offset)) refuse(link, last_error_text(GetLastError()));
+                return true;
+            }
+            case Type::Data:
+                if (link.state == Link::State::Idle) return true;  // The rest of a refused file.
+                if (link.state != Link::State::Moving || size > link.info.size - link.offset) return false;
+                if (!link.file.write(bytes, size)) {
+                    refuse(link, last_error_text(GetLastError()));
+                    return true;
+                }
+                link.offset += size;
+                emit(link, Event::Kind::FileProgress);
+                return true;
+            case Type::End:
+                if (link.state == Link::State::Idle) return true;
+                if (link.state != Link::State::Moving || link.offset != link.info.size) return false;
+                store(link);
+                return true;
+            case Type::Cancel:
+                if (link.state == Link::State::Idle) return true;
+                refuse(link, "the other PC stopped sending it");
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void refuse(Link& link, std::string reason) {
+        link.file.close();
+        link.state = Link::State::Idle;
+        write(link, Writer(Type::Refuse).text(reason));
+        emit(link, Event::Kind::FileFailed, std::move(reason));
+    }
+
+    void on_offer(Link& link) {
+        const std::optional<fs::path> relative = safe_relative_path(link.name);
+        if (!relative) return refuse(link, "Windows does not allow this file name");
+        const fs::path folder = long_path(options.folder);
+        link.target = folder / *relative;
+        if (file_info(link.target) == link.info) {
+            write(link, Writer(Type::Have));
+            emit(link, Event::Kind::FileSkipped);
+            return;
+        }
+
+        // Named after who sends what, so the same file continues after a reconnect or a restart.
+        Hash id;
+        crypto_generichash_state state;
+        crypto_generichash_init(&state, nullptr, 0, id.size());
+        crypto_generichash_update(&state, link.peer.data(), link.peer.size());
+        crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(&link.info), sizeof link.info);
+        crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(link.name.data()), link.name.size());
+        crypto_generichash_final(&state, id.data(), id.size());
+        const fs::path partials = folder / L".beam";
+        link.partial = partials / (to_wide(to_code(id).substr(0, 32)) + L".part");
+
+        // After a lost connection the sender can be back before we notice the old one is dead.
+        for (const auto& other : links) {
+            if (other.get() == &link || other->partial != link.partial || !other->file) continue;
+            other->file.close();
+            other->state = Link::State::Ending;
+            hyperdht_stream_close(other->stream);
+        }
+
+        std::error_code error;
+        fs::create_directories(partials, error);
+        link.file = File::open_write(link.partial);
+        if (!link.file) return refuse(link, last_error_text(GetLastError()));
+        uint64_t present = link.file.info().value_or(FileInfo{}).size;
+        if (present > link.info.size) present = 0;
+        const fs::space_info space = fs::space(folder, error);
+        if (!error && space.available < link.info.size - present) return refuse(link, "not enough disk space");
+
+        link.accepted = present;
+        if (present == 0) {
+            accept(link, {});
+        } else {
+            hash_file(link, link.partial, present, [this, &link](std::optional<Hash> hash) {
+                if (!hash) link.accepted = 0;
+                accept(link, hash.value_or(Hash{}));
+            });
+        }
+    }
+
+    void accept(Link& link, const Hash& hash) {
+        link.state = Link::State::WaitingForBegin;
+        write(link, Writer(Type::Accept).u64(link.accepted).bytes(hash.data(), hash.size()));
+    }
+
+    void store(Link& link) {
+        link.file.set_modified(link.info.modified);
+        link.file.close();
+        link.state = Link::State::Idle;
+        const fs::path stored = move_into_place(link.partial, link.target);
+        if (stored.empty()) return refuse(link, last_error_text(GetLastError()));
+        RemoveDirectoryW(link.partial.parent_path().c_str());  // Fails while other partial files are there.
+        write(link, Writer(Type::Stored));
+        emit(link, Event::Kind::FileDone, to_utf8(stored.native()));
+    }
+};
+
+Node::Node(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+std::unique_ptr<Node> Node::start(NodeOptions options, std::string& error) {
+    auto impl = std::make_unique<Impl>();
+    impl->options = std::move(options);
+    if (!impl->open(error)) {
+        impl->drain();
+        if (!impl->closed) impl.release();  // The loop still points at it.
+        return nullptr;
+    }
+    impl->thread = std::thread([self = impl.get()] { self->run(); });
+    return std::unique_ptr<Node>(new Node(std::move(impl)));
+}
+
+Node::~Node() {
+    stop();
+    impl_->thread.join();
+    if (!impl_->closed) impl_.release();
+}
+
+void Node::send(const Key& peer, std::vector<SourceFile> files) {
+    auto job = std::make_shared<Job>();
+    job->peer = peer;
+    job->files = std::move(files);
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->new_jobs.push_back(std::move(job));
+    }
+    uv_async_send(&impl_->wake);
+}
+
+void Node::stop() {
+    {
+        std::lock_guard lock(impl_->mutex);
+        if (std::exchange(impl_->stop_requested, true)) return;
+    }
+    uv_async_send(&impl_->wake);
+}
+
+}  // namespace beam

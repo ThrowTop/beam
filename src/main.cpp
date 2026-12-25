@@ -1,0 +1,251 @@
+// The beam command line.
+
+#include <windows.h>
+
+#include <shellapi.h>
+
+#include <condition_variable>
+#include <cstdio>
+#include <map>
+#include <mutex>
+
+#include "config.h"
+#include "node.h"
+
+using namespace beam;
+
+namespace {
+
+constexpr const char* kUsage = R"(beam: send files straight to your other PCs, on any network.
+
+  beam code                     this PC's code
+  beam pair <code> <name>       allow a PC and give it a name (do this on both PCs)
+  beam unpair <name>
+  beam peers                    the paired PCs
+  beam folder [path]            show or set where received files go
+  beam receive                  receive from paired PCs until Ctrl+C
+  beam send <name> <path>...    send files and folders
+
+Add --home <folder> first to use another settings folder.
+)";
+
+std::string size_text(double bytes) {
+    const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+    int unit = 0;
+    while (bytes >= 1000 && unit < 4) bytes /= 1000, ++unit;
+    char text[32];
+    std::snprintf(text, sizeof text, unit ? "%.1f %s" : "%.0f %s", bytes, units[unit]);
+    return text;
+}
+
+// Prints events, and progress in place when the output is a terminal. Network thread only.
+class Printer {
+public:
+    explicit Printer(std::function<std::string(const Key&)> name) : name_(std::move(name)) {
+        DWORD mode;
+        terminal_ = GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode);
+    }
+
+    void show(const Event& event) {
+        using Kind = Event::Kind;
+        const std::string peer = name_(event.peer);
+        switch (event.kind) {
+            case Kind::Listening: line("Ready."); break;
+            case Kind::Connecting:
+                line(event.text.empty() ? "Connecting to " + peer + "..." : peer + ": " + event.text + ". Trying again...");
+                break;
+            case Kind::Connected: line((event.incoming ? "Connection from " : "Connected to ") + peer + "."); break;
+            case Kind::FileStarted:
+                transfers_[key(event)] = {GetTickCount64(), event.done, 0};
+                line(event.file + " (" + size_text(double(event.size)) + ")" +
+                     (event.done ? ", continuing at " + size_text(double(event.done)) : ""));
+                break;
+            case Kind::FileProgress: progress(event); break;
+            case Kind::FileDone: {
+                const Transfer transfer = transfers_[key(event)];
+                const double seconds = double(GetTickCount64() - transfer.started) / 1000;
+                std::string text = "Done: " + (event.text.empty() ? event.file : display_path(event.text));
+                if (seconds > 0) text += ", " + size_text(double(event.size - transfer.from) / seconds) + "/s";
+                line(text);
+                transfers_.erase(key(event));
+                break;
+            }
+            case Kind::FileSkipped: line("Already there: " + event.file); break;
+            case Kind::FileFailed: line("Failed: " + event.file + ": " + event.text); break;
+            case Kind::SendFinished: break;
+            case Kind::SendFailed: line("Could not send to " + peer + ": " + event.text + "."); break;
+        }
+    }
+
+private:
+    struct Transfer {
+        uint64_t started = 0;
+        uint64_t from = 0;
+        uint64_t shown = 0;
+    };
+    static std::pair<Key, std::string> key(const Event& event) { return {event.peer, event.file}; }
+    static std::string display_path(std::string path) { return path.starts_with("\\\\?\\") ? path.substr(4) : path; }
+
+    void progress(const Event& event) {
+        if (!terminal_ || event.size == 0) return;
+        Transfer& transfer = transfers_[key(event)];
+        const uint64_t now = GetTickCount64();
+        if (now - transfer.shown < 200) return;
+        transfer.shown = now;
+        const double seconds = double(now - transfer.started) / 1000;
+        std::printf("\r%3.0f%%  %s/s          ", 100.0 * double(event.done) / double(event.size),
+                    size_text(seconds > 0 ? double(event.done - transfer.from) / seconds : 0).c_str());
+        std::fflush(stdout);
+        in_place_ = true;
+    }
+
+    void line(const std::string& text) {
+        std::printf("%s%s\n", in_place_ ? "\r                              \r" : "", text.c_str());
+        std::fflush(stdout);
+        in_place_ = false;
+    }
+
+    std::function<std::string(const Key&)> name_;
+    std::map<std::pair<Key, std::string>, Transfer> transfers_;
+    bool terminal_ = false;
+    bool in_place_ = false;
+};
+
+struct Finished {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool done = false;
+    int exit_code = 0;
+
+    void set(int code) {
+        std::lock_guard lock(mutex);
+        done = true;
+        exit_code = code;
+        changed.notify_all();
+    }
+    int wait() {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return done; });
+        return exit_code;
+    }
+};
+Finished finished;
+
+int fail(const std::string& text) {
+    std::fprintf(stderr, "beam: %s\n", text.c_str());
+    return 1;
+}
+
+int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, bool had_errors) {
+    // The network thread reads the pairings while receiving; nothing else does.
+    auto name = [&config](const Key& key) {
+        const Peer* peer = config.find(key);
+        return peer ? peer->name : to_code(key).substr(0, 8);
+    };
+    Printer printer(name);
+    bool failed = had_errors;
+
+    NodeOptions options;
+    options.seed = config.seed();
+    options.receive = !target;
+    options.folder = config.folder();
+    options.is_paired = [&config](const Key& key) {
+        config.reload();
+        return config.find(key) != nullptr;
+    };
+    options.on_event = [&](const Event& event) {
+        printer.show(event);
+        if (event.kind == Event::Kind::FileFailed) failed = true;
+        if (!target) return;
+        if (event.kind == Event::Kind::SendFinished) finished.set(failed ? 1 : 0);
+        if (event.kind == Event::Kind::SendFailed) finished.set(1);
+    };
+    SetConsoleCtrlHandler([](DWORD) -> BOOL {
+        finished.set(0);
+        return TRUE;
+    }, TRUE);
+
+    std::string error;
+    const Key key = target ? target->key : Key{};
+    const std::unique_ptr<Node> node = Node::start(std::move(options), error);
+    if (!node) return fail(error);
+    if (target) node->send(key, std::move(files));
+    return finished.wait();
+}
+
+int run(std::vector<std::wstring> args) {
+    std::filesystem::path home = default_home();
+    if (args.size() >= 2 && args[0] == L"--home") {
+        home = args[1];
+        args.erase(args.begin(), args.begin() + 2);
+    }
+    const std::string command = args.empty() ? "" : to_utf8(args[0]);
+    if (command.empty() || command == "help" || command == "--help") {
+        std::fputs(kUsage, stdout);
+        return command.empty() ? 1 : 0;
+    }
+
+    std::string error;
+    std::optional<Config> config = Config::open(home, error);
+    if (!config) return fail(error);
+
+    if (command == "code" && args.size() == 1) {
+        std::printf("%s\n", to_code(config->public_key()).c_str());
+        return 0;
+    }
+    if (command == "pair" && args.size() == 3) {
+        const std::optional<Key> key = from_code(to_utf8(args[1]));
+        const std::string name = to_utf8(args[2]);
+        if (!key) return fail("a code is 64 characters, from \"beam code\" on the other PC");
+        if (*key == config->public_key()) return fail("that is this PC's own code");
+        if (name.empty() || name.find_first_of("\r\n") != std::string::npos) return fail("the name is not usable");
+        config->pair({*key, name});
+        if (!config->save()) return fail("cannot save the settings");
+        std::printf("Paired with %s. Run this on %s too:\n  beam pair %s <name for this PC>\n", name.c_str(), name.c_str(),
+                    to_code(config->public_key()).c_str());
+        return 0;
+    }
+    if (command == "unpair" && args.size() == 2) {
+        if (!config->unpair(to_utf8(args[1]))) return fail("no paired PC has that name");
+        return config->save() ? 0 : fail("cannot save the settings");
+    }
+    if (command == "peers" && args.size() == 1) {
+        for (const Peer& peer : config->peers()) std::printf("%s  %s\n", to_code(peer.key).c_str(), peer.name.c_str());
+        return 0;
+    }
+    if (command == "folder" && args.size() <= 2) {
+        if (args.size() == 2) {
+            config->set_folder(std::filesystem::absolute(args[1]));
+            if (!config->save()) return fail("cannot save the settings");
+        }
+        std::printf("%s\n", to_utf8(config->folder().native()).c_str());
+        return 0;
+    }
+    if (command == "receive" && args.size() == 1) {
+        std::printf("Receiving into %s\n", to_utf8(config->folder().native()).c_str());
+        std::fflush(stdout);
+        return run_node(*config, nullptr, {}, false);
+    }
+    if (command == "send" && args.size() >= 3) {
+        const Peer* peer = config->find(to_utf8(args[1]));
+        if (!peer) return fail("no paired PC is called \"" + to_utf8(args[1]) + "\"");
+        std::vector<std::string> errors;
+        std::vector<SourceFile> files = collect({args.begin() + 2, args.end()}, errors);
+        for (const std::string& text : errors) fail(text);
+        if (files.empty()) return fail("nothing to send");
+        return run_node(*config, peer, std::move(files), !errors.empty());
+    }
+    std::fputs(kUsage, stderr);
+    return 1;
+}
+
+}  // namespace
+
+int main() {
+    SetConsoleOutputCP(CP_UTF8);
+    int count = 0;
+    wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    std::vector<std::wstring> args(arguments + 1, arguments + count);
+    LocalFree(arguments);
+    return run(std::move(args));
+}
