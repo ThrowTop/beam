@@ -12,8 +12,9 @@ struct IDropTarget;
 namespace beam {
 
 struct DropHandler {
-    std::function<bool(POINT)> over;  // Whether files can be dropped here, in client coordinates
-    std::function<void()> leave;
+    std::function<void()> enter;              // Files came over the window
+    std::function<std::string(POINT)> over;   // What a drop here does, shown beside the pointer; empty refuses. Client coordinates
+    std::function<void()> leave;              // They left, or were dropped
     std::function<void(POINT, std::vector<std::string>)> drop;  // Absolute paths, UTF-8
 };
 

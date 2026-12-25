@@ -1,7 +1,7 @@
 # beam
 
 Simple P2P file sending between the owner's PCs, and by link to anyone. `README.md` describes it for
-users.
+users. Read `docs/handoff.md` when a session starts and rewrite it before it ends.
 
 - Keep it as simple as possible (owner). C++ only, no JavaScript runtime, no Tailscale (owner).
 - beam runs all day, so its background must cost next to nothing (owner). The app is plain Win32 with no
@@ -28,6 +28,10 @@ users.
   front, Windows is left alone, and links and notifications are printed. Folders `SendTo` and `Filey` in
   the test folder stand in for the real ones. Click with posted messages (`WM_LBUTTONDOWN`/`UP`, client
   coordinates) and capture with `tools/test-window.ps1`. Never use the owner's mouse, keyboard or main monitor.
+- After a change to `drop`, drag onto a test window with `beam-drag` (`tests/drag.cpp`, its own CMake
+  target): a real drag from another process, without the mouse. Its picture appears for a moment beside the
+  owner's pointer, so run it rarely. The whole window takes files; the nearest card gets them (owner: it
+  must always show that it reacts).
 - Windows keeps a DNS lookup running, on its own threads, until it is cancelled, and announces a PC twice,
   1.4 s apart: a goodbye between the two is lost. `discovery` handles both and its test checks them.
 - Nothing discovery finds is trusted: a PC is paired only after its owner compared the number, on
@@ -45,9 +49,10 @@ users.
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
   not show that hole punching works between two networks.
 - The owner's PCs run a copy in `%LOCALAPPDATA%\Programs\beam`. After a change, quit beam there,
-  copy both programs over it and start it again; both PCs need the same `kVersion`.
+  copy both programs over it and start it again (`docs/handoff.md`); both PCs need the same `kVersion`.
 - beam must work without a Windows Firewall rule. On one network the receiving side opens its own
   firewall first (`open_firewall_to_lan_client` in hyperdht-cpp's `server.cpp`).
 - Keep owner guidance here or in `docs/`, never in an agent's own memory.
+- Commit messages carry no co-author line and no mention of an AI tool (owner).
 - Commit locally; push only when the owner asks. `origin` is `ThrowTop/beam` on GitHub, private
   for now (owner): link to throwtop.dev/beam in public, never to the repository.

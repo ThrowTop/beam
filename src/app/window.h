@@ -40,7 +40,7 @@ private:
     };
     struct Drop {
         Rect rect;
-        std::string id;
+        std::string id, text;  // text: beside the pointer
         std::function<void(std::vector<std::string>)> action;
     };
     enum class Look { Plain, Primary, Danger };
@@ -59,6 +59,7 @@ private:
     void move_focus(int step);
     void activate(const std::string& id);
     const Hit* hit(LPARAM lparam) const;
+    const Drop* drop_at(POINT at) const;  // The nearest card: the whole window takes files
 
     // The pages. Each draws from y_ down and registers what can be clicked.
     void main_page();
@@ -106,6 +107,7 @@ private:
     std::string confirming_;  // The id of what is asked about in place
     std::string copied_;
     std::string hover_, pressed_, focus_, over_;
+    bool dragging_ = false;  // Files are over the window
     bool keyboard_ = false;  // Shows the focus ring
 
     std::vector<DWORD> light_;  // The background, kept until the size changes

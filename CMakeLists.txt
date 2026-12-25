@@ -76,6 +76,10 @@ FILEVERSION ${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_
     target_sources(beam-app PRIVATE "${CMAKE_BINARY_DIR}/generated/beam.rc" "${CMAKE_BINARY_DIR}/generated/font.rc")
 endif()
 
+add_executable(beam-drag EXCLUDE_FROM_ALL tests/drag.cpp)
+target_compile_features(beam-drag PRIVATE cxx_std_23)
+target_link_libraries(beam-drag PRIVATE shell32 ole32 user32 uuid)
+target_link_options(beam-drag PRIVATE -municode)
 add_executable(beam-tests EXCLUDE_FROM_ALL tests/files_test.cpp src/app/menus.cpp src/app/drop.cpp)
 target_link_libraries(beam-tests PRIVATE beam_core shell32 ole32 user32 uuid)
 add_executable(beam-discovery-test EXCLUDE_FROM_ALL tests/discovery_test.cpp)

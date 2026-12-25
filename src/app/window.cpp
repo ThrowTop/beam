@@ -93,28 +93,38 @@ void Window::show() {
     }
     look_up_style();
     drops_ = accept_drops(window_, {
+        .enter = [this] {
+            dragging_ = true;
+            if (!model_.pairing && (page_ == Page::Settings || page_ == Page::Add)) go(Page::Main);
+            RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);  // The cards are known once drawn.
+        },
         .over = [this](POINT at) {
-            std::string id;
-            if (!model_.pairing)
-                for (const Drop& drop : targets_)
-                    if (drop.rect.contains(float(at.x), float(at.y))) id = drop.id;
+            const Drop* drop = drop_at(at);
+            const std::string id = drop ? drop->id : "";
             if (id != over_) {
                 over_ = id;
                 InvalidateRect(window_, nullptr, FALSE);
             }
-            return !id.empty();
+            return drop ? drop->text : "";
         },
         .leave = [this] {
+            dragging_ = false;
             over_.clear();
             InvalidateRect(window_, nullptr, FALSE);
         },
         .drop = [this](POINT at, std::vector<std::string> paths) {
-            for (const Drop& drop : targets_)
-                if (drop.rect.contains(float(at.x), float(at.y))) return drop.action(std::move(paths));
+            if (const Drop* drop = drop_at(at)) drop->action(std::move(paths));
         }});
     model_.refresh();
     ShowWindow(window_, test_ ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
     if (!test_) SetForegroundWindow(window_);
+}
+
+const Window::Drop* Window::drop_at(POINT at) const {
+    if (model_.pairing || targets_.empty()) return nullptr;
+    return &*std::ranges::min_element(targets_, {}, [y = float(at.y)](const Drop& drop) {
+        return std::max({drop.rect.y - y, y - drop.rect.bottom(), 0.f});
+    });
 }
 
 void Window::close() {
@@ -594,9 +604,9 @@ void Window::drop_card(const std::string& id, wchar_t icon, const std::string& t
     const Rect card{left_, y_, right_ - left_, s(76)};
     const bool target = over_ == id, removing = confirming_ == id;
     canvas_->fill(card, kInk, 0.6f);
-    if (target) canvas_->fill(card, kSignal, 0.08f);
-    canvas_->outline(card, target ? kSignal : kLineStrong, s(1), s(4));
-    canvas_->text({card.x + s(8), card.y, s(44), card.h}, std::wstring(1, icon), fonts_.big_icon, target ? kSignal : kMuted, DT_CENTER);
+    if (dragging_) canvas_->fill(card, kSignal, target ? 0.22f : 0.05f);
+    canvas_->outline(card, dragging_ ? kSignal : kLineStrong, s(target ? 2 : 1), s(4));
+    canvas_->text({card.x + s(8), card.y, s(44), card.h}, std::wstring(1, icon), fonts_.big_icon, dragging_ ? kSignal : kMuted, DT_CENTER);
     const float middle = card.y + s(21);
     float x;
     if (removing) {
@@ -625,9 +635,9 @@ void Window::drop_card(const std::string& id, wchar_t icon, const std::string& t
     }
     const float text = card.x + s(58), width = x - s(12) - text;
     canvas_->text({text, card.y + s(15), width, s(23)}, to_wide(title), fonts_.strong, kPaper);
-    canvas_->text({text, card.y + s(40), width, s(19)}, to_wide(removing ? "Remove this PC?" : target ? over : hint),
-                  fonts_.caption, kMuted);
-    targets_.push_back({card, id, [this, kind, key = peer ? peer->key : Key{}](std::vector<std::string> paths) {
+    canvas_->text({text, card.y + s(40), width, s(19)}, to_wide(removing ? "Remove this PC?" : dragging_ ? over : hint),
+                  fonts_.caption, target ? kPaper : kMuted);
+    targets_.push_back({card, id, peer ? "Send to " + title : "Make a download link", [this, kind, key = peer ? peer->key : Key{}](std::vector<std::string> paths) {
         if (kind == shell::Request::Kind::Send) model_.send(key, std::move(paths));
         else model_.share(std::move(paths));
     }});

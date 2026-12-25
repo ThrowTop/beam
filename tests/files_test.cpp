@@ -82,7 +82,7 @@ int main() {
     if (SUCCEEDED(OleInitialize(nullptr))) {  // What a file manager's drag does, without a mouse.
         const HWND window = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 100, 100, 50, 50, nullptr, nullptr, nullptr, nullptr);
         std::vector<std::string> dropped;
-        IDropTarget* target = beam::accept_drops(window, {.over = [](POINT at) { return at.x < 25; }, .leave = [] {},
+        IDropTarget* target = beam::accept_drops(window, {.enter = [] {}, .over = [](POINT at) { return at.x < 25 ? "Send" : ""; }, .leave = [] {},
             .drop = [&](POINT, std::vector<std::string> paths) { dropped = std::move(paths); }});
         const std::vector<std::filesystem::path> files = {home / L"b\u00e5t & 1.txt", home / L"Filey"};
         beam::write_all(files[0], "x");
