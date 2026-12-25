@@ -9,7 +9,8 @@ Simple P2P file sending between the owner's PCs. `README.md` describes it for us
   beam to others.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `files` (disk and
   names from the other PC), `config` (identity, pairings), `transfers` (events to one row per transfer),
-  `discovery` (PCs on the local network, through Windows' mDNS service), `main` (command line).
+  `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
+  (links for browsers, over WebRTC), `main` (command line).
 - The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes.
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
   not show that hole punching works between two networks.

@@ -5,6 +5,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <utility>
 
@@ -38,6 +39,14 @@ std::string last_error_text(unsigned long code) {
     std::string result = view.empty() ? "Windows error " + std::to_string(code) : to_utf8(view);
     LocalFree(text);
     return result;
+}
+
+std::string time_text(double seconds) {
+    const auto up = [](double value) { return std::to_string(std::max<long long>(1, (long long)(std::ceil(value)))); };
+    if (seconds < 60) return up(seconds) + " s left";
+    if (seconds < 3600) return up(seconds / 60) + " min left";
+    if (seconds < 360000) return up(seconds / 3600) + " h left";
+    return "days left";
 }
 
 std::string size_text(double bytes) {

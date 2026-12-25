@@ -4,6 +4,7 @@
 
 #include <shellapi.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <map>
@@ -12,6 +13,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "node.h"
+#include "web_link.h"
 
 using namespace beam;
 
@@ -27,6 +29,7 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam folder [path]            show or set where received files go
   beam receive                  receive from paired PCs until Ctrl+C
   beam send <name> <path>...    send files and folders
+  beam link <path>...           a link that downloads them in any browser, until Ctrl+C
 
 Add --home <folder> first to use another settings folder.
 )";
@@ -168,6 +171,45 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     return finished.wait();
 }
 
+int run_link(std::vector<SourceFile> files) {
+    std::string error;
+    // Lines, not progress in place: several people can download at once.
+    ShareState last;
+    const auto share = Share::start(std::move(files), [&last](const ShareState& state) {
+        using State = ShareState::Receiver::State;
+        if (state.status != last.status) {
+            if (state.status == ShareState::Status::Ready) std::printf("Ready. The link works until you press Ctrl+C.\n");
+            else if (state.status == ShareState::Status::Refused) std::printf("The server refused the link.\n");
+            else std::printf("Lost the server, connecting again...\n");
+        }
+        for (const ShareState::Receiver& receiver : state.receivers) {
+            const auto old = std::ranges::find(last.receivers, receiver.number, &ShareState::Receiver::number);
+            if (old != last.receivers.end() && old->state == receiver.state) continue;
+            const char* text = "";
+            switch (receiver.state) {
+                case State::Connecting: text = "connecting"; break;
+                case State::Looking: text = "looking at the files"; break;
+                case State::Receiving: text = "downloading"; break;
+                case State::Done: text = "has everything"; break;
+                case State::Left: text = "left before it was done"; break;
+                case State::Failed: text = "could not connect directly"; break;
+            }
+            std::printf("Receiver %d: %s\n", receiver.number, text);
+        }
+        std::fflush(stdout);
+        last = state;
+        if (state.status == ShareState::Status::Refused) finished.set(1);
+    }, error);
+    if (!share) return fail(error);
+    std::printf("%s\n", share->url().c_str());
+    std::fflush(stdout);
+    SetConsoleCtrlHandler([](DWORD) -> BOOL {
+        finished.set(0);
+        return TRUE;
+    }, TRUE);
+    return finished.wait();
+}
+
 int run(std::vector<std::wstring> args) {
     std::filesystem::path home = default_home();
     if (args.size() >= 2 && args[0] == L"--home") {
@@ -233,6 +275,12 @@ int run(std::vector<std::wstring> args) {
         std::printf("Receiving into %s\n", to_utf8(config->folder().native()).c_str());
         std::fflush(stdout);
         return run_node(*config, nullptr, {}, false);
+    }
+    if (command == "link" && args.size() >= 2) {
+        std::vector<std::string> errors;
+        std::vector<SourceFile> files = collect({args.begin() + 1, args.end()}, errors);
+        for (const std::string& text : errors) fail(text);
+        return files.empty() ? fail("nothing to share") : run_link(std::move(files));
     }
     if (command == "send" && args.size() >= 3) {
         const Peer* peer = config->find(to_utf8(args[1]));

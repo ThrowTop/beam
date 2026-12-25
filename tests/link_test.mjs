@@ -1,0 +1,144 @@
+// `beam link` against the real page in headless Chromium: contents, folders, resuming, two people at
+// once, and a network that allows no direct connection.
+//
+//   node tests/link_test.mjs <beam.exe> <empty work folder> [page origin]
+//
+// Needs playwright-core (npm install playwright-core) next to the work folder or in NODE_PATH, and
+// its Chromium (npx playwright-core install chromium-headless-shell),
+// or BROWSER=<path of a Chromium>.
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+
+const beam = path.resolve(process.argv[2]), work = path.resolve(process.argv[3]), origin = process.argv[4] ?? "https://throwtop.dev";
+const { chromium } = createRequire(path.join(work, "x.js"))("playwright-core");
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const make = (name, size) => {
+  const file = path.join(work, name), bytes = randomBytes(size);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, bytes);
+  return sha(bytes);
+};
+const big = make("big.bin", 150e6);
+const tree = { "tree/a.txt": make("tree/a.txt", 100), "tree/sub/b\u00e5.bin": make("tree/sub/b\u00e5.bin", 3e6 + 17), "tree/empty": make("tree/empty", 0) };
+
+const browser = await chromium.launch({ executablePath: process.env.BROWSER, args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] });
+const peers = `(() => { const R = RTCPeerConnection; window.pcs = []; window.RTCPeerConnection = class extends R { constructor(c) { super(window.block ? { iceTransportPolicy: "relay" } : c); pcs.push(this); } }; })();`;
+const files = `delete window.showDirectoryPicker; delete window.showSaveFilePicker;`;
+const folders = `window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("picked", { create: true });`;
+const shares = [];
+
+function share(...names) {
+  const child = spawn(beam, ["link", ...names.map((name) => path.join(work, name))]);
+  shares.push(child);
+  const self = { child, log: "" };
+  child.stdout.on("data", (data) => (self.log += data));
+  child.stderr.on("data", (data) => (self.log += data));
+  self.until = async (text, seconds = 30) => {
+    for (const end = Date.now() + seconds * 1000; !self.log.includes(text); await new Promise((resolve) => setTimeout(resolve, 50)))
+      if (Date.now() > end || child.exitCode !== null) throw new Error(`no "${text}" in: ${self.log}`);
+  };
+  return self;
+}
+async function linkOf(shared) {
+  await shared.until("Ready.");
+  return shared.log.match(/https:\S+/)[0].replace("https://throwtop.dev", origin);
+}
+async function open(link, script) {
+  const page = await (await browser.newContext({ acceptDownloads: true })).newPage();
+  await page.addInitScript(peers + script);
+  await page.goto(link);
+  return page;
+}
+const title = (page, text, timeout = 40000) =>
+  page.waitForFunction((text) => document.querySelector("#receive-title").textContent.startsWith(text), text, { timeout })
+    .catch(async () => { throw new Error(`no "${text}": ${await page.textContent("#receive")}`); });
+
+const tests = {
+  async "one file, continued after a lost connection"() {
+    const shared = share("big.bin"), page = await open(await linkOf(shared), files);
+    await title(page, "1 file");
+    const waiting = page.waitForEvent("download", { timeout: 90000 }), begin = Date.now();
+    await page.click("#download");
+    const value = () => page.evaluate(() => document.querySelector("#receive-progress progress").value);
+    await page.waitForFunction(() => document.querySelector("#receive-progress progress").value > 0.2, null, { timeout: 60000 });
+    await page.evaluate(() => pcs.at(-1).close());
+    await title(page, "Downloading");
+    const at = await value();
+    await (await waiting).saveAs(path.join(work, "out.bin"));
+    if (sha(fs.readFileSync(path.join(work, "out.bin"))) !== big) throw new Error("wrong content");
+    if (at < 0.15) throw new Error("started over");
+    await title(page, "Done");
+    await shared.until("has everything");
+    return `${(150 / ((Date.now() - begin) / 1000)).toFixed(0)} MB/s with the interruption`;
+  },
+  async "a folder"() {
+    const page = await open(await linkOf(share("tree")), folders);
+    await title(page, "3 files");
+    await page.click("#download");
+    await title(page, "Done");
+    const got = await page.evaluate(async () => {
+      const out = {};
+      const walk = async (folder, at) => {
+        for await (const [name, entry] of folder.entries()) {
+          if (entry.kind === "directory") { await walk(entry, `${at}${name}/`); continue; }
+          const hash = await crypto.subtle.digest("SHA-256", await (await entry.getFile()).arrayBuffer());
+          out[at + name] = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+        }
+      };
+      await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("picked"), "");
+      return out;
+    });
+    const sorted = (object) => JSON.stringify(Object.entries(object).sort());
+    if (sorted(got) !== sorted(tree)) throw new Error(JSON.stringify(got));
+  },
+  async "two people at once, then the link ends"() {
+    const shared = share("tree/a.txt", "tree/sub/b\u00e5.bin"), link = await linkOf(shared);
+    const pages = await Promise.all([open(link, files), open(link, files)]);
+    await Promise.all(pages.map(async (page) => {
+      await title(page, "2 files");
+      await page.click("#download");
+      await title(page, "Done");
+    }));
+    const late = await open(link, files);
+    await title(late, "2 files");
+    shared.child.kill();
+    // Killed, it cannot say goodbye: the page notices by itself.
+    await title(late, "The sender is not there", 60000);
+  },
+  async "no direct connection"() {
+    const shared = share("tree/a.txt"), page = await open(await linkOf(shared), files + "window.block = true;");
+    await title(page, "Could not connect directly", 45000);
+    await shared.until("could not connect directly");
+    await page.evaluate(() => { window.block = false; });
+    await page.click("#retry");
+    await title(page, "1 file");
+  },
+  async "a file that changed is reported"() {
+    make("changing.bin", 1000);
+    const page = await open(await linkOf(share("changing.bin", "tree/a.txt")), files);
+    await title(page, "2 files");
+    make("changing.bin", 2000);
+    await page.click("#download");
+    await title(page, "Done, but not everything");
+  },
+};
+if (origin !== "https://throwtop.dev" || process.env.MANY) tests["5,000 files"] = async () => {
+  for (let i = 0; i < 5000; i++) make(`many/a rather long folder name for a test/file number ${i}.txt`, 10);
+  const page = await open(await linkOf(share("many")), folders);
+  await title(page, "5000 files");
+  await page.click("#download");
+  await title(page, "Done", 120000);
+};
+
+let failed = 0;
+await Promise.all(Object.entries(tests).map(async ([name, test]) => {
+  const begin = Date.now();
+  try { console.log(`PASSED ${name} (${await test() ?? ""} ${((Date.now() - begin) / 1000).toFixed(0)} s)`); }
+  catch (error) { failed++; console.log(`FAILED ${name}: ${error.message}`); }
+}));
+for (const child of shares) child.kill();
+await browser.close();
+process.exit(failed ? 1 : 0);

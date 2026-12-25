@@ -17,6 +17,7 @@ std::string to_utf8(std::wstring_view text);
 std::wstring to_wide(std::string_view text);  // Empty when the text is not valid UTF-8.
 std::string last_error_text(unsigned long code);
 std::string size_text(double bytes);  // "12.3 MB"
+std::string time_text(double seconds);  // "45 s left"
 
 // The absolute path with the \\?\ prefix, so its length is not limited to 260 characters.
 std::filesystem::path long_path(const std::filesystem::path& path);
