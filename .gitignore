@@ -1,2 +1,4 @@
 build/
 .vs/
+/deps/
+/docs/local.md

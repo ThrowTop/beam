@@ -3,12 +3,13 @@
 Builds and tests beam. Needs clang, cmake (4.3+) and ninja on PATH, and python for the transfer test.
 
 .EXAMPLE
+./dev.ps1 -Task deps       # once: gets the libraries into deps
 ./dev.ps1                  # build/release/beam.exe and beam-app.exe
 ./dev.ps1 -Task test       # file rules, then real transfers over the public DHT (about a minute)
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('build', 'test')] [string]$Task = 'build',
+    [ValidateSet('build', 'test', 'deps')] [string]$Task = 'build',
     [int]$SpeedMB = 512  # test: size of the speed measurement, 0 to skip it
 )
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,24 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 
 Push-Location $PSScriptRoot
 try {
+    if ($Task -eq 'deps') {
+        $libraries = @(
+            @('hyperdht-cpp', 'https://github.com/jjacke13/hyperdht-cpp', 'd228d0850da66fcfbd3f8a0a55371b181b7cbd6c'),
+            @('libdatachannel', 'https://github.com/paullouisageneau/libdatachannel', 'af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc'),
+            @('mbedtls', 'https://github.com/Mbed-TLS/mbedtls', '82e69999f91126589a28b70dd75b69fbcabe2711'))
+        foreach ($library in $libraries) {
+            $name, $url, $commit = $library
+            if (Test-Path "deps/$name") { throw "deps/$name is there already. Delete it to get it again." }
+            Invoke-Checked git @('init', '-q', "deps/$name")
+            Invoke-Checked git @('-C', "deps/$name", 'config', 'core.autocrlf', 'false')
+            Invoke-Checked git @('-C', "deps/$name", 'fetch', '-q', '--depth', '1', $url, $commit)
+            Invoke-Checked git @('-C', "deps/$name", 'checkout', '-q', 'FETCH_HEAD')
+            # Only libdatachannel's own submodules: theirs are for tests.
+            Invoke-Checked git @('-C', "deps/$name", 'submodule', 'update', '-q', '--init', '--depth', '1')
+        }
+        Invoke-Checked git @('-C', 'deps/hyperdht-cpp', 'apply', "$PSScriptRoot/cmake/hyperdht-cpp.patch")
+        return
+    }
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
     $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test' } else { 'beam', 'beam-app' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)

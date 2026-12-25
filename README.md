@@ -1,50 +1,157 @@
+<div align="center">
+
+<img src="assets/icon.png" width="112" alt="beam icon">
+
 # beam
 
-Sends files and folders straight from one of your PCs to another, on any network. No account, no
-server, no size limit. Interrupted transfers continue where they stopped.
+**Drop files on it and they arrive on your other PC. Or on anyone's, with a link.**
 
-The PCs find each other by public key on the public [HyperDHT](https://github.com/holepunchto/hyperdht)
-network and connect directly by UDP hole punching; everything between them is encrypted. Only PCs
-you paired can connect. For everybody else there are links, which open in a browser.
+No cloud. No account. No size limit. Open source.
 
-Start `beam-app.exe` on both PCs. Once, on the same network: press + on one of them and pick the
-other. Both show a number; if it is the same, click Same Number on both. For a PC on another network,
-Use a Code instead: enter each PC's code on the other one. Then:
+[![Latest release](https://img.shields.io/github/v/release/ThrowTop/beam?style=for-the-badge&label=latest&color=ff5c2e)](../../releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/ThrowTop/beam/total?style=for-the-badge&color=30a14e)](../../releases)
+[![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-6e7681?style=for-the-badge)](#install)
+[![Released](https://img.shields.io/github/release-date/ThrowTop/beam?style=for-the-badge&label=released&color=6e7681)](../../releases/latest)
 
-- Drop files or folders on the PC's card, or right-click them in Explorer and pick
-  Send to > `<name> (beam)`. In Filey, turn its entries on in Settings.
-- To send to somebody without beam, drop the files on "Anyone, with a link" (or Send to > Anyone,
-  with a link). The link is copied; whoever opens it downloads straight from this PC, as often and
-  by as many people as you like, until you press Stop or quit beam. Their progress is shown.
-- If the other PC is off, the transfer waits until it is back, as long as beam keeps running.
-- Closing the window leaves beam in the notification area, still receiving. That costs about 6 MB of
-  memory and next to no processor time. Its menu has Settings and Quit.
-- Settings (the gear, or Ctrl+comma): this PC's name, whether PCs on the local network can find it,
-  start at sign-in, the entries in the right-click menus of Explorer (Send to) and
-  [Filey](https://github.com/ThrowTop/Filey-releases), notifications when files arrive, and the folder for received files, with another
-  one for each PC if you like.
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-ff5c2e?style=for-the-badge&logo=windows&logoColor=white" height="44" alt="Download for Windows"></a>
 
-`beam.exe` does the same from a terminal, with the same identity and pairings. Do not run
-`beam receive` while `beam-app` runs: they would be one PC announced twice.
+<br><br>
 
-    beam code                      # shows this PC's code
-    beam nearby                    # PCs with beam open on this network, and their codes
-    beam pair <other code> laptop  # allow the other PC and name it
-    beam receive                   # receives until closed
-    beam send laptop C:\photos
-    beam link C:\photos            # a download link for anyone, until Ctrl+C
+<img src="screenshots/drag.gif" width="900" alt="A folder dragged onto the laptop's card, which starts sending, then four files dragged onto the link card, which makes a download link">
 
-Received files go to `Downloads\beam`; Settings or `beam folder <path>` changes that. An existing file is never
-overwritten: a different one with the same name arrives as `name (2)`, an identical one is skipped.
+</div>
 
-A link opens the page <https://throwtop.dev/beam>. The files go straight from this PC to the browser,
-encrypted, and are never uploaded. Two computers cannot find each other on their own, so a tiny script on
-Cloudflare passes a few short messages between them first ("here is how to reach me"). It never gets
-the files. Anyone who has the link can download.
+## Why
 
-While it runs, beam shows this PC's name and code to everybody on the local network. That lets nobody
-connect: only paired PCs can. Settings can hide it; the PC then neither finds others nor is found, and
-pairs with a code.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-Limits: both PCs must be on and online. If both are behind NATs that change ports per destination
-(some VPNs and mobile networks) they cannot connect directly, and there is no relay. The same holds for links; the page then says so.
+### Straight to the other PC
+Files go directly from one PC to the other, encrypted, on the same Wi-Fi or across the internet. Nothing is uploaded anywhere.
+
+</td>
+<td width="50%" valign="top">
+
+### A link for everyone else
+Drop files on "Anyone, with a link" and paste the link in a chat. It opens in a browser, with nothing to install.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### It picks up where it stopped
+Connection lost in the middle of 80 GB? It continues from there. PC off? beam keeps trying until it is back.
+
+</td>
+<td valign="top">
+
+### Only your PCs
+You pair two PCs once, by comparing a number on both screens. Nobody else can send you anything.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Tiny
+Two programs, under 10 MB together. Native C++ and plain Win32, drawn without the graphics card. No Electron, no runtime.
+
+</td>
+<td valign="top">
+
+### Never overwrites
+A different file with the same name arrives as `name (2)`. The same file is skipped.
+
+</td>
+</tr>
+</table>
+
+## Runs all day, costs nothing
+
+<div align="center">
+<img src="assets/idle.svg" width="760" alt="Idle in the background, beam uses 7 MB of memory and 0.05% of one core, LocalSend 159 MB and 0.68%">
+</div>
+
+beam sits in the notification area so that files can arrive at any time, so waiting has to be free. It
+does not poll and sets no timers of its own: Windows wakes it when something happens.
+
+<sub>Both measured at the same time over two minutes on a Ryzen 7 7800X3D, running in the background with no transfer: beam 0.1.0 after 22 minutes, LocalSend 1.18.2 after several hours. Memory is private memory. Once you have opened its window, beam keeps 12 to 16 MB.</sub>
+
+## Right-click, send
+
+Your PCs are in the right-click menu. In Explorer they are under **Send to**; in
+[Filey](https://github.com/ThrowTop/Filey-releases) (in the picture) they are in the menu itself.
+
+<div align="center">
+<img src="screenshots/menu.png" width="720" alt="A right-click menu with Send to laptop, Send to desk and Send with a link">
+</div>
+
+## Send to anyone
+
+The other person opens the link on any computer or phone and downloads straight from your PC. You see
+how far they are. The link works until you press Stop or quit beam.
+
+<div align="center">
+<img src="screenshots/link.png" width="900" alt="beam showing a link being downloaded, next to the page on a phone">
+</div>
+
+No Windows? [throwtop.dev/beam](https://throwtop.dev/beam) sends files from one browser to another in the same way.
+
+## Your way
+
+Choose where files from each PC go, hide this PC from the local network, start with Windows, or keep the menus clean.
+
+<div align="center">
+<img src="screenshots/settings.png" width="560" alt="beam's settings">
+</div>
+
+Prefer a terminal? `beam.exe` uses the same pairings:
+
+```
+beam send laptop C:\photos     # to your own PC
+beam link C:\photos            # a download link for anyone, until Ctrl+C
+beam nearby                    # PCs with beam open on this network
+beam receive                   # receive without the app; not while the app runs
+```
+
+## Install
+
+1. Download `beam-<version>-windows-x64.zip` from the [latest release](../../releases/latest) and unpack it where it can stay.
+2. Start `beam-app.exe` on both PCs. No administrator rights needed.
+3. Press **+** on one PC, pick the other, and check that both show the same number. Is the other PC on
+   another network? Choose **Use a Code** and enter each PC's code on the other one.
+
+Files arrive in `Downloads\beam` until you choose another folder.
+
+beam is not signed yet, so Windows may show "Windows protected your PC": **More info**, then **Run anyway**.
+
+Windows 10 or 11, x64.
+
+## Good to know
+
+- Both PCs have to be on. There is no server that keeps your files in between.
+- beam connects directly or not at all. Some VPNs, mobile and company networks do not allow that.
+- As with anything peer-to-peer, the two sides can see each other's IP address.
+- Two computers cannot find each other on their own. Your PCs use the public
+  [HyperDHT](https://github.com/holepunchto/hyperdht) network for that, links a tiny script on Cloudflare
+  that passes a few short messages. Neither ever gets your files.
+- While it runs, beam shows this PC's name and code to the local network. Only paired PCs can connect, and
+  Settings can hide it.
+
+## Build it
+
+Needs Windows, PowerShell 7, LLVM (Clang), the Windows SDK, CMake 4.3, Ninja and Git, and Python for the tests.
+
+```powershell
+./dev.ps1 -Task deps   # once: gets the libraries
+./dev.ps1              # build/release/beam-app.exe and beam.exe
+./dev.ps1 -Task test
+```
+
+## License
+
+[MIT](LICENSE). The libraries keep their own licenses, which are in `LICENSES.txt` next to the app. The
+connections are made by [hyperdht-cpp](https://github.com/jjacke13/hyperdht-cpp) (LGPL-3.0) with
+[our changes](cmake/hyperdht-cpp.patch).

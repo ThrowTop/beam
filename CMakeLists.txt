@@ -8,7 +8,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # One self-contained executable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 
-set(BEAM_HYPERDHT_DIR "C:/custom/repos/hyperdht-cpp" CACHE PATH "Our hyperdht-cpp checkout")
+# The libraries: `dev.ps1 -Task deps` gets them into deps. A folder repos two levels up works too.
+set(BEAM_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps")
+if(NOT EXISTS "${BEAM_DEPS_DIR}")
+    cmake_path(SET BEAM_DEPS_DIR NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../repos")
+endif()
+set(BEAM_HYPERDHT_DIR "${BEAM_DEPS_DIR}/hyperdht-cpp" CACHE PATH "hyperdht-cpp with cmake/hyperdht-cpp.patch")
 block()
     set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
     set(HYPERDHT_BUILD_TESTS OFF)
@@ -17,8 +22,8 @@ block()
 endblock()
 
 # WebRTC for links that a browser opens: libdatachannel, with Mbed TLS for its encryption.
-set(BEAM_DATACHANNEL_DIR "C:/custom/repos/libdatachannel" CACHE PATH "libdatachannel 0.25 with its submodules")
-set(BEAM_MBEDTLS_DIR "C:/custom/repos/mbedtls" CACHE PATH "Mbed TLS 3.6 with its submodule")
+set(BEAM_DATACHANNEL_DIR "${BEAM_DEPS_DIR}/libdatachannel" CACHE PATH "libdatachannel 0.25 with its submodules")
+set(BEAM_MBEDTLS_DIR "${BEAM_DEPS_DIR}/mbedtls" CACHE PATH "Mbed TLS 3.6 with its submodule")
 block()
     set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
     set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
