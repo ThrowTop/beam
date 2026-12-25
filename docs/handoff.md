@@ -27,14 +27,15 @@ ends: the present only, no history. Updated 2026-12-25.
   protocol, but 70 wakeups a second after 20 minutes): it was asleep, update it.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
+- **A link between two networks** works: from the PC at home to Safari on an iPhone on 5G, 7 MB/s. The owner
+  cancelled it after 16 of 50 MB, and beam noticed.
+- The phone in `screenshots/link.webp` is rendered: its status bar and Safari are from a real iPhone, the page from Chromium.
 - Speed is about 3 MB/s to the laptop, the same as its downloads. The owner is fine with it.
 
 ## Not tested
 
-- A link, or beam itself after the first pairing, between two different networks. Suggest that the owner
-  opens a link on a phone with Wi-Fi off.
-- Downloading a link in Firefox and Safari. The page itself opens fine in Safari on an iPhone. The phone in
-  `screenshots/link.webp` is rendered: its status bar and Safari are from a real iPhone, the page from Chromium.
+- beam between two PCs on different networks after pairing. Two mobile networks, where it may well fail.
+- A finished download in Safari: whether the files reach the Files app. Links in Firefox.
 - In the app: the file and folder dialogs, "Received files" and "Show", pairing by code, the start at sign-in
   switch, a notification on screen and a click on it, the entries clicked in the real Filey and Explorer.
 - The window has no screen reader support. Keyboard use works.
