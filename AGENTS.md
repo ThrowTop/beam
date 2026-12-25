@@ -8,8 +8,8 @@ Simple P2P file sending between the owner's PCs. `README.md` describes it for us
   It is LGPL-3.0 and linked statically: publish beam's source, or switch to the DLL, before giving
   beam to others.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `files` (disk and
-  names from the other PC), `config` (identity, pairings), `main` (command line). An interface uses
-  the same `Node`.
+  names from the other PC), `config` (identity, pairings), `transfers` (events to one row per transfer),
+  `discovery` (PCs on the local network, through Windows' mDNS service), `main` (command line).
 - The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes.
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
   not show that hole punching works between two networks.

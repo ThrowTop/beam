@@ -22,10 +22,11 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Push-Location $PSScriptRoot
 try {
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
-    $targets = if ($Task -eq 'test') { 'beam', 'beam-tests' } else { , 'beam' }
+    $targets = if ($Task -eq 'test') { 'beam', 'beam-tests', 'beam-discovery-test' } else { , 'beam' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)
     if ($Task -eq 'test') {
         Invoke-Checked "$build/beam-tests.exe" @()
+        Invoke-Checked "$build/beam-discovery-test.exe" @()
         $work = Join-Path ([IO.Path]::GetTempPath()) "beam-test-$PID"
         New-Item -ItemType Directory $work | Out-Null
         try { Invoke-Checked python @('-I', '-X', 'utf8', 'tests/transfer_test.py', "$build/beam.exe", $work, "$SpeedMB") }

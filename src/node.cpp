@@ -36,7 +36,8 @@ enum class Type : uint8_t {
 
 constexpr size_t kChunk = 64 * 1024;
 constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libudx's 4 MiB window.
-constexpr uint64_t kRetryDelay = 2000;
+constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
+constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
 
 class Writer {
@@ -97,7 +98,10 @@ struct Retry;
 
 // One send() call. Lives across reconnects.
 struct Job {
+    uint64_t id = 0;
     Key peer{};
+    uint64_t total_size = 0;
+    bool cancelled = false;
     std::vector<SourceFile> files;
     size_t index = 0;
     int failures = 0;
@@ -117,6 +121,7 @@ struct Link : std::enable_shared_from_this<Link> {
     hyperdht_stream_t* stream = nullptr;  // Null once closed.
     Key peer{};
     std::shared_ptr<Job> job;  // Set when we send, null when we receive.
+    uint64_t id = 0;
 
     File file;
     fs::path partial;  // Receiving
@@ -161,15 +166,25 @@ struct Node::Impl {
     std::vector<std::shared_ptr<Job>> jobs;
     bool stopping = false;
 
-    std::mutex mutex;  // Guards the two below.
+    std::mutex mutex;  // Guards the four below.
     std::vector<std::shared_ptr<Job>> new_jobs;
+    std::vector<uint64_t> cancelled;
+    uint64_t last_id = 0;
     bool stop_requested = false;
 
     void emit(Event event) {
         if (options.on_event) options.on_event(event);
     }
     void emit(const Link& link, Event::Kind kind, std::string text = {}) {
-        emit({kind, !link.job, link.peer, link.name, std::move(text), link.offset, link.info.size});
+        emit({kind, !link.job, link.id, link.peer, link.name, std::move(text), link.offset, link.info.size,
+              link.job ? link.job->files.size() : 0, link.job ? link.job->total_size : 0});
+    }
+    void emit(const Job& job, Event::Kind kind, std::string text = {}) {
+        emit({kind, false, job.id, job.peer, {}, std::move(text), 0, 0, job.files.size(), job.total_size});
+    }
+    uint64_t next_id() {
+        std::lock_guard lock(mutex);
+        return ++last_id;
     }
 
     // Lifecycle
@@ -197,10 +212,18 @@ struct Node::Impl {
             hyperdht_server_set_firewall(server, [](const uint8_t* key, const char*, uint16_t, void* self) {
                 Key peer;
                 std::memcpy(peer.data(), key, peer.size());
-                return static_cast<Impl*>(self)->options.is_paired(peer) ? 0 : 1;
+                auto* node = static_cast<Impl*>(self);
+                if (node->options.is_paired(peer)) return 0;
+                Event event{};
+                event.kind = Event::Kind::Refused;
+                event.peer = peer;
+                node->emit(event);
+                return 1;
             }, this);
             hyperdht_server_on_listening(server, [](void* self) {
-                static_cast<Impl*>(self)->emit({.kind = Event::Kind::Listening});
+                Event event{};
+                event.kind = Event::Kind::Listening;
+                static_cast<Impl*>(self)->emit(event);
             }, this);
             if (hyperdht_server_listen(server, &keypair, [](const hyperdht_connection_t* connection, void* self) {
                     static_cast<Impl*>(self)->open_link(connection, nullptr);
@@ -239,9 +262,11 @@ struct Node::Impl {
 
     void on_wake() {
         std::vector<std::shared_ptr<Job>> added;
+        std::vector<uint64_t> removed;
         {
             std::lock_guard lock(mutex);
             added.swap(new_jobs);
+            removed.swap(cancelled);
             stopping = stop_requested;
         }
         if (stopping) return;
@@ -249,9 +274,25 @@ struct Node::Impl {
             jobs.push_back(job);
             connect(job, {});
         }
+        for (const uint64_t id : removed) cancel_job(id);
     }
 
     // Connections
+
+    void cancel_job(uint64_t id) {
+        const auto it = std::ranges::find(jobs, id, &Job::id);
+        if (it == jobs.end()) return;
+        const auto job = *it;
+        jobs.erase(it);
+        job->cancelled = true;
+        stop_retry(*job);
+        for (const auto& link : links) {
+            if (link->job != job) continue;
+            link->state = Link::State::Ending;
+            link->file.close();
+            hyperdht_stream_close(link->stream);
+        }
+    }
 
     struct Dial {
         Impl* self;
@@ -259,11 +300,11 @@ struct Node::Impl {
     };
 
     void connect(const std::shared_ptr<Job>& job, std::string reason) {
-        emit({.kind = Event::Kind::Connecting, .peer = job->peer, .text = std::move(reason)});
+        emit(*job, Event::Kind::Connecting, std::move(reason));
         auto* dial = new Dial{this, job};
         const int result = hyperdht_connect(dht, job->peer.data(), [](int error, const hyperdht_connection_t* connection, void* data) {
             const std::unique_ptr<Dial> dial(static_cast<Dial*>(data));
-            if (dial->self->stopping) return;
+            if (dial->self->stopping || dial->job->cancelled) return;
             if (error != 0) dial->self->retry(dial->job, connect_error_text(error));
             else dial->self->open_link(connection, dial->job);
         }, dial);
@@ -274,9 +315,9 @@ struct Node::Impl {
     }
 
     void retry(const std::shared_ptr<Job>& job, std::string reason) {
-        if (stopping) return;
-        if (++job->failures >= kMaxFailures) {
-            finish(job, {.kind = Event::Kind::SendFailed, .peer = job->peer, .text = std::move(reason)});
+        if (stopping || job->cancelled) return;
+        if (++job->failures >= kMaxFailures && !options.keep_trying) {
+            finish(job, Event::Kind::SendFailed, std::move(reason));
             return;
         }
         job->retry = new Retry{{}, this, job, std::move(reason)};
@@ -289,7 +330,7 @@ struct Node::Impl {
             Impl* self = retry->self;
             stop_retry(*job);
             self->connect(job, reason);
-        }, kRetryDelay, 0);
+        }, std::min(kRetryDelay << std::min(job->failures - 1, 3), options.keep_trying ? kMaxRetryDelay : kRetryDelay), 0);
     }
 
     static void stop_retry(Job& job) {
@@ -298,15 +339,16 @@ struct Node::Impl {
                  [](uv_handle_t* handle) { delete static_cast<Retry*>(handle->data); });
     }
 
-    void finish(const std::shared_ptr<Job>& job, Event event) {
+    void finish(const std::shared_ptr<Job>& job, Event::Kind kind, std::string reason = {}) {
         std::erase(jobs, job);
-        emit(std::move(event));
+        emit(*job, kind, std::move(reason));
     }
 
     void open_link(const hyperdht_connection_t* connection, std::shared_ptr<Job> job) {
         auto link = std::make_shared<Link>();
         link->node = this;
         link->job = job;
+        link->id = job ? job->id : next_id();
         std::memcpy(link->peer.data(), connection->remote_public_key, link->peer.size());
         links.push_back(link);
         // Must happen inside the callback that handed us the connection.
@@ -337,6 +379,7 @@ struct Node::Impl {
         std::erase(links, link);
         if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle)
             emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
+        if (!link->job) emit(*link, Event::Kind::Disconnected);
         if (!link->job || link->state == Link::State::Ending) return;
         retry(link->job, "the connection was lost");
     }
@@ -349,7 +392,7 @@ struct Node::Impl {
     void fail_link(Link& link, std::string reason) {
         link.file.close();
         link.state = Link::State::Ending;
-        if (link.job) finish(link.job, {.kind = Event::Kind::SendFailed, .peer = link.peer, .text = std::move(reason)});
+        if (link.job) finish(link.job, Event::Kind::SendFailed, std::move(reason));
         else emit(link, Event::Kind::FileFailed, std::move(reason));
         if (link.stream) hyperdht_stream_close(link.stream);
     }
@@ -402,7 +445,7 @@ struct Node::Impl {
             return;
         }
         link.state = Link::State::Ending;
-        finish(link.job, {.kind = Event::Kind::SendFinished, .peer = link.peer});
+        finish(link.job, Event::Kind::SendFinished);
         hyperdht_stream_close(link.stream);
     }
 
@@ -569,7 +612,7 @@ struct Node::Impl {
     void on_offer(Link& link) {
         const std::optional<fs::path> relative = safe_relative_path(link.name);
         if (!relative) return refuse(link, "Windows does not allow this file name");
-        const fs::path folder = long_path(options.folder);
+        const fs::path folder = long_path(options.folder());
         link.target = folder / *relative;
         if (file_info(link.target) == link.info) {
             write(link, Writer(Type::Have));
@@ -653,13 +696,24 @@ Node::~Node() {
     if (!impl_->closed) impl_.release();
 }
 
-void Node::send(const Key& peer, std::vector<SourceFile> files) {
+uint64_t Node::send(const Key& peer, std::vector<SourceFile> files) {
     auto job = std::make_shared<Job>();
     job->peer = peer;
     job->files = std::move(files);
+    for (const SourceFile& file : job->files) job->total_size += file.size;
+    const uint64_t id = job->id = impl_->next_id();
     {
         std::lock_guard lock(impl_->mutex);
         impl_->new_jobs.push_back(std::move(job));
+    }
+    uv_async_send(&impl_->wake);
+    return id;
+}
+
+void Node::cancel(uint64_t transfer) {
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->cancelled.push_back(transfer);
     }
     uv_async_send(&impl_->wake);
 }

@@ -1,0 +1,39 @@
+#pragma once
+// Finds the PCs running beam on the local network, so nobody has to type a code there.
+//
+// Windows' own mDNS service does the network part (DNS-SD, "_beam._udp.local"), which needs no
+// firewall rule. What it finds is unauthenticated: anybody on the network can claim any name and
+// key. It is only a suggestion until both owners compare pair_number().
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "config.h"
+
+namespace beam {
+
+// This PC's name, as the others see it.
+std::string pc_name();
+
+// Twelve digits both PCs show while pairing, the same on each. An impostor between them has other
+// keys, so other digits. Slow on purpose (about 0.1 s), so keys that match cannot be searched for.
+// Empty when there is no memory for it.
+std::string pair_number(const Key& a, const Key& b);
+
+class Discovery {
+public:
+    // `on_change` gets everything found so far, other than `own`, on a system thread.
+    // `visible`: also let the others find this PC.
+    static std::unique_ptr<Discovery> start(const Key& own, bool visible, std::function<void(std::vector<Peer>)> on_change,
+                                            std::string& error);
+    ~Discovery();  // No on_change after this.
+
+private:
+    struct State;
+    explicit Discovery(State* state) : state_(state) {}
+    State* state_;
+};
+
+}  // namespace beam

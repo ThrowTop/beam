@@ -1,0 +1,101 @@
+#include "transfers.h"
+
+#include <algorithm>
+
+namespace beam {
+
+namespace {
+
+constexpr uint64_t kShowEvery = 100;  // Milliseconds between progress updates
+constexpr uint64_t kMeasureEvery = 500;
+constexpr char kMore[] = " and more";
+
+std::string file_count(uint64_t count) { return count == 1 ? "1 file" : std::to_string(count) + " files"; }
+// "photos/sub/a.jpg" belongs to the dropped "photos".
+std::string item_name(const std::string& file) { return file.substr(0, file.find('/')); }
+
+}  // namespace
+
+std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
+    using Kind = Event::Kind;
+    using Status = TransferRow::Status;
+    if (event.transfer == 0) return std::nullopt;
+    if (!event.incoming && event.total_files == 0) return std::nullopt;  // Only connecting, to pair
+    const bool about_file = !event.file.empty() && event.kind != Kind::Connected && event.kind != Kind::Disconnected;
+    // A connection that brought nothing is not a transfer.
+    if (event.incoming && !about_file && !transfers_.contains(event.transfer)) return std::nullopt;
+
+    Transfer& transfer = transfers_[event.transfer];
+    TransferRow& row = transfer.row;
+    row.id = event.transfer;
+    row.peer = event.peer;
+    row.incoming = event.incoming;
+    if (about_file) {
+        const std::string item = item_name(event.file);
+        if (row.title.empty()) row.title = item;
+        else if (row.title != item && !row.title.ends_with(kMore)) row.title += kMore;
+    }
+
+    bool ended = false;
+    switch (event.kind) {
+        case Kind::Listening:
+        case Kind::Refused: return std::nullopt;
+        case Kind::Connecting:
+            row.status = Status::Waiting;
+            row.detail = event.text.empty() ? "Connecting..." : "Waiting: " + event.text;
+            break;
+        case Kind::Connected:
+            row.status = Status::Active;
+            row.detail = "Connected";
+            break;
+        case Kind::FileStarted:
+        case Kind::FileProgress: {
+            const uint64_t done = transfer.finished_size + event.done;
+            if (event.kind == Kind::FileStarted) {
+                // Bytes an earlier attempt sent are not speed.
+                if (transfer.measured_at == 0 || event.done > 0) transfer.measured_at = now, transfer.measured_size = done;
+            } else if (now - transfer.measured_at >= kMeasureEvery) {
+                const double speed = double(done - transfer.measured_size) * 1000 / double(now - transfer.measured_at);
+                transfer.speed = transfer.speed == 0 ? speed : transfer.speed * 0.7 + speed * 0.3;
+                transfer.measured_at = now;
+                transfer.measured_size = done;
+            }
+            row.status = Status::Active;
+            if (now - transfer.shown_at < kShowEvery) return std::nullopt;
+            const uint64_t total = event.incoming ? transfer.finished_size + event.size : event.total_size;
+            row.fraction = total == 0 ? 0 : std::min(1.0, double(done) / double(total));
+            row.detail = size_text(double(done)) + " of " + size_text(double(total));
+            if (transfer.speed > 0) row.detail += ", " + size_text(transfer.speed) + "/s";
+            break;
+        }
+        case Kind::FileDone:
+        case Kind::FileSkipped:
+            ++transfer.files;
+            transfer.finished_size += event.size;
+            if (event.incoming && event.kind == Kind::FileDone) row.stored = event.text;
+            return std::nullopt;
+        case Kind::FileFailed:
+            ++transfer.failed;
+            transfer.last_failure = event.text;
+            return std::nullopt;
+        case Kind::SendFailed:
+            row.status = Status::Failed;
+            row.detail = event.text;
+            ended = true;
+            break;
+        case Kind::SendFinished:
+        case Kind::Disconnected:
+            row.status = transfer.failed ? Status::Failed : Status::Done;
+            row.fraction = 1;
+            row.detail = file_count(transfer.files) + ", " + size_text(double(transfer.finished_size));
+            if (transfer.failed) row.detail = file_count(transfer.failed) + " failed: " + transfer.last_failure;
+            ended = true;
+            break;
+    }
+    transfer.shown_at = now;
+    const TransferRow result = row;
+    if (ended) transfers_.erase(event.transfer);
+    return result;
+}
+
+}  // namespace beam

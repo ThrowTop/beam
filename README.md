@@ -10,6 +10,7 @@ you paired can connect.
 On both PCs, once:
 
     beam code                      # shows this PC's code
+    beam nearby                    # PCs receiving on this network, and their codes
     beam pair <other code> laptop  # allow the other PC and name it
 
 Then:

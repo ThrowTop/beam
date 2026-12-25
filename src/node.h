@@ -14,6 +14,7 @@ namespace beam {
 struct Event {
     enum class Kind {
         Listening,     // Other PCs can reach us now.
+        Refused,       // peer: a PC that is not paired tried to connect.
         Connecting,    // text: why the last attempt ended, empty for the first.
         Connected,
         FileStarted,   // done: bytes already there from an earlier attempt.
@@ -23,31 +24,39 @@ struct Event {
         FileFailed,    // text: reason
         SendFinished,  // Every file was answered.
         SendFailed,    // text: reason
+        Disconnected,  // Receiving: the sender is finished or gone.
     };
     Kind kind;
     bool incoming = false;
+    uint64_t transfer = 0;  // One send() call, or one incoming connection.
     Key peer{};
     std::string file;  // UTF-8, relative
     std::string text;
     uint64_t done = 0;
     uint64_t size = 0;
+    uint64_t total_files = 0;  // Sending only: everything send() was given.
+    uint64_t total_size = 0;
 };
 
 struct NodeOptions {
     Key seed{};
     bool receive = false;
-    std::filesystem::path folder;
-    std::function<bool(const Key&)> is_paired;   // Called on the network thread.
-    std::function<void(const Event&)> on_event;  // Called on the network thread.
+    bool keep_trying = false;  // Sending: wait for a PC that is offline instead of giving up.
+    std::function<std::filesystem::path()> folder;  // These three are called on the network thread.
+    std::function<bool(const Key&)> is_paired;
+    std::function<void(const Event&)> on_event;
 };
 
-// Owns its thread. send() and stop() may be called from any thread.
+// Owns its thread. send(), cancel() and stop() may be called from any thread.
 class Node {
 public:
     static std::unique_ptr<Node> start(NodeOptions options, std::string& error);
     ~Node();  // Stops and waits.
 
-    void send(const Key& peer, std::vector<SourceFile> files);
+    // Returns the transfer number its events carry. Without files it only connects, which the other
+    // PC sees as Refused until it is paired there, and here as SendFinished after that.
+    uint64_t send(const Key& peer, std::vector<SourceFile> files);
+    void cancel(uint64_t transfer);  // Sending only; ends without a further event.
     void stop();
 
     struct Impl;

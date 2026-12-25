@@ -16,6 +16,7 @@ using Key = std::array<uint8_t, 32>;
 struct Peer {
     Key key;
     std::string name;
+    bool operator==(const Peer&) const = default;
 };
 
 // A code is a public key as 64 hexadecimal digits.

@@ -5,6 +5,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace beam {
@@ -37,6 +38,15 @@ std::string last_error_text(unsigned long code) {
     std::string result = view.empty() ? "Windows error " + std::to_string(code) : to_utf8(view);
     LocalFree(text);
     return result;
+}
+
+std::string size_text(double bytes) {
+    const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+    int unit = 0;
+    while (bytes >= 1000 && unit < 4) bytes /= 1000, ++unit;
+    char text[32];
+    std::snprintf(text, sizeof text, unit ? "%.1f %s" : "%.0f %s", bytes, units[unit]);
+    return text;
 }
 
 fs::path long_path(const fs::path& path) {

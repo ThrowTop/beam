@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "config.h"
+#include "discovery.h"
 #include "node.h"
 
 using namespace beam;
@@ -19,6 +20,7 @@ namespace {
 constexpr const char* kUsage = R"(beam: send files straight to your other PCs, on any network.
 
   beam code                     this PC's code
+  beam nearby                   PCs running beam on this network, with their codes
   beam pair <code> <name>       allow a PC and give it a name (do this on both PCs)
   beam unpair <name>
   beam peers                    the paired PCs
@@ -28,15 +30,6 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
 
 Add --home <folder> first to use another settings folder.
 )";
-
-std::string size_text(double bytes) {
-    const char* units[] = {"B", "KB", "MB", "GB", "TB"};
-    int unit = 0;
-    while (bytes >= 1000 && unit < 4) bytes /= 1000, ++unit;
-    char text[32];
-    std::snprintf(text, sizeof text, unit ? "%.1f %s" : "%.0f %s", bytes, units[unit]);
-    return text;
-}
 
 // Prints events, and progress in place when the output is a terminal. Network thread only.
 class Printer {
@@ -51,6 +44,7 @@ public:
         const std::string peer = name_(event.peer);
         switch (event.kind) {
             case Kind::Listening: line("Ready."); break;
+            case Kind::Refused: line("Refused a PC that is not paired: " + to_code(event.peer)); break;
             case Kind::Connecting:
                 line(event.text.empty() ? "Connecting to " + peer + "..." : peer + ": " + event.text + ". Trying again...");
                 break;
@@ -73,6 +67,7 @@ public:
             case Kind::FileSkipped: line("Already there: " + event.file); break;
             case Kind::FileFailed: line("Failed: " + event.file + ": " + event.text); break;
             case Kind::SendFinished: break;
+            case Kind::Disconnected: break;
             case Kind::SendFailed: line("Could not send to " + peer + ": " + event.text + "."); break;
         }
     }
@@ -148,7 +143,7 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     NodeOptions options;
     options.seed = config.seed();
     options.receive = !target;
-    options.folder = config.folder();
+    options.folder = [folder = config.folder()] { return folder; };
     options.is_paired = [&config](const Key& key) {
         config.reload();
         return config.find(key) != nullptr;
@@ -192,6 +187,19 @@ int run(std::vector<std::wstring> args) {
     if (command == "code" && args.size() == 1) {
         std::printf("%s\n", to_code(config->public_key()).c_str());
         return 0;
+    }
+    if (command == "nearby" && args.size() == 1) {
+        std::mutex mutex;
+        std::vector<Peer> found;
+        const auto discovery = Discovery::start(config->public_key(), false, [&](std::vector<Peer> peers) {
+            std::lock_guard lock(mutex);
+            found = std::move(peers);
+        }, error);
+        if (!discovery) return fail(error);
+        Sleep(3000);
+        std::lock_guard lock(mutex);
+        for (const Peer& peer : found) std::printf("%s  %s\n", to_code(peer.key).c_str(), peer.name.c_str());
+        return found.empty() ? fail("no other PC with beam running was found on this network") : 0;
     }
     if (command == "pair" && args.size() == 3) {
         const std::optional<Key> key = from_code(to_utf8(args[1]));
