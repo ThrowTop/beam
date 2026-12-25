@@ -94,7 +94,7 @@ The other person opens the link on any computer or phone and downloads straight 
 how far they are. The link works until you press Stop or quit beam.
 
 <div align="center">
-<img src="screenshots/link.png" width="900" alt="beam showing a link being downloaded, next to the page on a phone">
+<img src="screenshots/link.webp" width="900" alt="beam showing a link being downloaded, next to the page on a phone">
 </div>
 
 No Windows? [throwtop.dev/beam](https://throwtop.dev/beam) sends files from one browser to another in the same way.

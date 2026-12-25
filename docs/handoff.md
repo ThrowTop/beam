@@ -33,7 +33,8 @@ ends: the present only, no history. Updated 2026-12-25.
 
 - A link, or beam itself after the first pairing, between two different networks. Suggest that the owner
   opens a link on a phone with Wi-Fi off.
-- Links in Firefox and Safari.
+- Downloading a link in Firefox and Safari. The page itself opens fine in Safari on an iPhone. The phone in
+  `screenshots/link.webp` is rendered: its status bar and Safari are from a real iPhone, the page from Chromium.
 - In the app: the file and folder dialogs, "Received files" and "Show", pairing by code, the start at sign-in
   switch, a notification on screen and a click on it, the entries clicked in the real Filey and Explorer.
 - The window has no screen reader support. Keyboard use works.
