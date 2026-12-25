@@ -22,7 +22,7 @@ constexpr COLORREF kInk = RGB(11, 11, 10), kPaper = RGB(236, 235, 228), kMuted =
                    kField = RGB(20, 20, 19), kLine = RGB(52, 52, 50), kLineStrong = RGB(106, 105, 102);
 constexpr int kMinWidth = 420, kMinHeight = 320;
 constexpr int kNameField = 1;
-// Segoe Fluent Icons
+// Segoe Fluent Icons, and Segoe MDL2 Assets on Windows 10
 constexpr wchar_t kBack = 0xE72B, kFolder = 0xE8B7, kAdd = 0xE710, kSettings = 0xE713, kPc = 0xE7F8, kLink = 0xE71B, kDone = 0xE73E,
                   kWarning = 0xE7BA, kIncoming = 0xE896, kOutgoing = 0xE898, kDown = 0xE70D;
 
@@ -192,7 +192,18 @@ void Window::look_up_style() {
         return data && AddFontMemResourceEx(LockResource(data), SizeofResource(nullptr, found), nullptr, &count);
     }();
     const wchar_t* text = loaded ? L"Barlow Semi Condensed" : L"Segoe UI";
-    constexpr wchar_t kMono[] = L"Cascadia Mono", kIcons[] = L"Segoe Fluent Icons";
+    const auto installed = [](const wchar_t* face) {
+        const HDC dc = GetDC(nullptr);
+        LOGFONTW wanted{};
+        wanted.lfCharSet = DEFAULT_CHARSET;
+        wcscpy_s(wanted.lfFaceName, face);
+        const bool found = EnumFontFamiliesExW(dc, &wanted, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM) { return 0; }, 0, 0) == 0;
+        ReleaseDC(nullptr, dc);
+        return found;
+    };
+    // Windows 10 has neither of the first ones; its icons have the same codes.
+    static const wchar_t* const kMono = installed(L"Cascadia Mono") ? L"Cascadia Mono" : L"Consolas";
+    static const wchar_t* const kIcons = installed(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
     fonts_ = {.body = font(16, FW_BOLD, text), .strong = font(18, FW_BOLD, text), .caption = font(14.5f, FW_BOLD, text),
               .title = font(28, FW_BOLD, text), .sign = font(46, FW_BOLD, text), .mono = font(11.5f, FW_NORMAL, kMono),
               .number = font(38, FW_BOLD, text), .icon = font(16, FW_NORMAL, kIcons), .small_icon = font(11, FW_NORMAL, kIcons), .big_icon = font(20, FW_NORMAL, kIcons)};

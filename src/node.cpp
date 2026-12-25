@@ -197,6 +197,8 @@ struct Node::Impl {
         hyperdht_opts_t dht_options;
         hyperdht_opts_default(&dht_options);
         dht_options.use_public_bootstrap = 1;
+        // Never a full member of the DHT, which answers strangers' lookups day and night (70 wakeups a second).
+        dht_options.ephemeral = 2;
         std::memcpy(dht_options.seed, options.seed.data(), options.seed.size());
         dht_options.seed_is_set = 1;
         dht = hyperdht_create(&loop, &dht_options);
