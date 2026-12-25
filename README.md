@@ -21,7 +21,7 @@ Use a Code instead: enter each PC's code on the other one. Then:
   memory and next to no processor time. Its menu has Settings and Quit.
 - Settings (the gear, or Ctrl+comma): this PC's name, whether PCs on the local network can find it,
   start at sign-in, the entries in the right-click menus of Explorer (Send to) and
-  [Filey](https://github.com/ThrowTop/Filey), notifications when files arrive, and the folder for received files, with another
+  [Filey](https://github.com/ThrowTop/Filey-releases), notifications when files arrive, and the folder for received files, with another
   one for each PC if you like.
 
 `beam.exe` does the same from a terminal, with the same identity and pairings. Do not run

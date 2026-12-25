@@ -13,8 +13,9 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   edges, dashed places to drop files, Barlow, one orange. Always dark. Colours are at the top of `window.cpp`.
 - The network is our copy of hyperdht-cpp in `C:\custom\repos\hyperdht-cpp`: we maintain and fix it
   ourselves (owner), in that repository, with a test. `upstream` is the original; never push to it.
-  It is LGPL-3.0 and linked statically: publish beam's source, or switch to the DLL, before giving
-  beam to others.
+  It is LGPL-3.0 and linked statically, so every release also carries its source and beam's object files.
+  beam's node stays ephemeral (`ephemeral = 2`): otherwise it becomes a full member of the DHT after 20
+  minutes and strangers' lookups wake it 70 times a second. Measure idle use after 25 minutes too.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `files` (disk and
   names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
   transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
@@ -55,4 +56,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - Keep owner guidance here or in `docs/`, never in an agent's own memory.
 - Commit messages carry no co-author line and no mention of an AI tool (owner).
 - Commit locally; push only when the owner asks. `origin` is `ThrowTop/beam` on GitHub, private
-  for now (owner): link to throwtop.dev/beam in public, never to the repository.
+  for now (owner). In public link to throwtop.dev/beam or `ThrowTop/beam-releases`, never to it.
+- `C:\custom\code\beam-releases` is the public repository: its README, pictures and the releases, without
+  source, in the style of `keetv2-releases` (owner). `tools/package.ps1` makes the two files of a release.
+  Pictures show made-up names and files only, never the owner's. A claim about CPU or memory is measured first.
