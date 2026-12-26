@@ -3,7 +3,7 @@
 Makes the files of a release in build/package: the zip with both programs and the licenses of everything in them, and the
 signed update.txt that installed copies of beam look for. Without the key there is no update.txt.
 #>
-param([string]$Key = "$env:USERPROFILE/.beam-release/key")
+param([string]$Key = "C:/custom/config/beam/release.key")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $repos = (Test-Path "$root/deps") ? "$root/deps" : (Resolve-Path "$root/../../repos").Path
