@@ -40,7 +40,7 @@ int main() {
     check(beam::pair_number(key, other) == beam::pair_number(other, key), "pair number is the same on both PCs");
     check(beam::pair_number(key, other) != beam::pair_number(key, {}), "pair number depends on the keys");
 
-    const auto home = std::filesystem::temp_directory_path() / ("beam-files-test-" + beam::to_code(key).substr(0, 8));
+    const auto home = std::filesystem::canonical(std::filesystem::temp_directory_path()) / ("beam-files-test-" + beam::to_code(key).substr(0, 8));
     std::filesystem::remove_all(home);
     std::string error;
     if (auto config = beam::Config::open(home, error)) {
