@@ -78,6 +78,7 @@ private:
                  Look look = Look::Plain, bool enabled = true);
     float icon_button(float right, float y, const std::string& id, wchar_t icon, std::function<void()> action);
     void progress(Rect rect, double fraction);
+    std::string pc_hint(const Peer& peer) const;
     void drop_card(const std::string& id, wchar_t icon, const std::string& title, const std::string& hint, const std::string& over,
                    shell::Request::Kind kind, const Peer* peer);
     void link_row(const LinkRow& row);

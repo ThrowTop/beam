@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "clips.h"
 #include "config.h"
 #include "files.h"
 #include "folders.h"
@@ -50,6 +51,8 @@ struct NodeOptions {
     std::function<bool(const Key&)> may_use_ssh;  // Empty: nobody
     std::function<void(const Event&)> on_event;
     std::function<void(const FolderState&)> on_folder;
+    Clips::OnClip on_clip;             // Copied on another PC
+    Clips::OnState on_clip_state;
     // Moves files to the Recycle Bin and waits for it. Called on worker threads.
     std::function<bool(const std::vector<std::filesystem::path>&)> recycle;
 };
@@ -66,6 +69,8 @@ public:
     void cancel(uint64_t transfer);  // Sending only; ends without a further event.
     void set_folders(std::vector<FolderSpec> folders);  // The shared folders that are on
     void sync_folder(const Key& id);                    // Compare everything again now
+    void set_clip_peers(std::vector<Key> peers);  // They and this PC share a clipboard, if they want it too.
+    void send_clip(Clip clip);                    // To all of them that can be reached now
     void stop();
 
     struct Impl;

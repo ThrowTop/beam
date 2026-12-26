@@ -56,6 +56,7 @@ int main() {
         config->set_menu(false);
         config->set_updates(false);
         config->set_ssh(other, true);
+        config->set_clipboard(key, true);
         config->pair({key, "new name"});
         const std::array<uint8_t, 16> number{1, 2, 3};
         const beam::FolderCode code = config->code_for(number, L"D:/my photos");
@@ -71,6 +72,7 @@ int main() {
         check(again && again->folders == config->folders, "shared folders after a restart");
         check(again && again->peers() == config->peers(), "PCs after a restart");
         check(again && !again->find(key)->ssh && again->find(other)->ssh, "only the allowed PC may use SSH");
+        check(again && again->find(key)->clipboard && !again->find(other)->clipboard, "the clipboard is shared with one PC only");
         config->pair({key, "desk"});
         check(!config->find("desk")->ssh, "another PC with the same name may not");
     } else {

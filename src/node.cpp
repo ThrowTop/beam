@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "background.h"
+#include "clips.h"
 #include "folders.h"
 #include "tunnel.h"
 #include "wire.h"
@@ -38,6 +39,7 @@ enum class Type : uint8_t {
     Stored = 8,
     Cancel = 9,  // the sender gives up on this file; answered with Refuse
     Tunnel = 10,  // instead of the first Offer: the rest of this connection is for tunnel.h
+    Clips = 20,   // the same for clips.h
 };
 
 constexpr size_t kChunk = 64 * 1024;
@@ -87,6 +89,7 @@ struct Link : std::enable_shared_from_this<Link> {
     size_t in_flight = 0;
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
     std::unique_ptr<beam::Tunnel> tunnel;
+    std::shared_ptr<beam::Clips::Link> clips;
 };
 
 const char* connect_error_text(int error) {
@@ -110,6 +113,7 @@ struct Node::Impl {
     std::vector<std::shared_ptr<Link>> links;
     std::vector<std::shared_ptr<Job>> jobs;
     std::unique_ptr<Folders> folders;
+    std::unique_ptr<Clips> clips;
     bool stopping = false;
 
     std::mutex mutex;  // Guards everything below.
@@ -117,6 +121,8 @@ struct Node::Impl {
     std::vector<uint64_t> cancelled;
     std::optional<std::vector<FolderSpec>> new_folders;
     std::vector<Key> to_sync;
+    std::optional<std::vector<Key>> new_clip_peers;
+    std::shared_ptr<const Clip> new_clip;  // The last one counts.
     uint64_t last_id = 0;
     bool stop_requested = false;
 
@@ -160,8 +166,11 @@ struct Node::Impl {
             return false;
         }
         folders = std::make_unique<Folders>(&loop, dht, options.on_folder ? options.on_folder : [](const FolderState&) {}, options.recycle);
+        clips = std::make_unique<Clips>(&loop, dht, options.on_clip ? options.on_clip : [](const Key&, Clip) {},
+                                        options.on_clip_state ? options.on_clip_state : [](const Key&, ClipState) {});
         hyperdht_on_network_change(dht, [](void* self) {
             if (const auto& folders = static_cast<Impl*>(self)->folders) folders->network_changed();
+            if (const auto& clips = static_cast<Impl*>(self)->clips) clips->network_changed();
         }, this);
         if (options.receive) {
             hyperdht_keypair_t keypair;
@@ -204,6 +213,7 @@ struct Node::Impl {
             if (link->stream) hyperdht_stream_close(link->stream);
         for (const auto& job : jobs) stop_retry(*job);
         folders.reset();
+        clips.reset();
         if (dht) hyperdht_destroy(dht, nullptr, nullptr);
         uv_close(reinterpret_cast<uv_handle_t*>(&wake), nullptr);
         const uint64_t deadline = uv_hrtime() + 3'000'000'000;
@@ -224,12 +234,16 @@ struct Node::Impl {
         std::vector<uint64_t> removed;
         std::optional<std::vector<FolderSpec>> wanted;
         std::vector<Key> syncs;
+        std::optional<std::vector<Key>> clip_peers;
+        std::shared_ptr<const Clip> clip;
         {
             std::lock_guard lock(mutex);
             added.swap(new_jobs);
             removed.swap(cancelled);
             wanted.swap(new_folders);
             syncs.swap(to_sync);
+            clip_peers.swap(new_clip_peers);
+            clip.swap(new_clip);
             stopping = stop_requested;
         }
         if (stopping) return;
@@ -240,6 +254,8 @@ struct Node::Impl {
         for (const uint64_t id : removed) cancel_job(id);
         if (wanted) folders->set(std::move(*wanted));
         for (const Key& id : syncs) folders->sync(id);
+        if (clip_peers) clips->set(*clip_peers);
+        if (clip) clips->send(std::move(clip));
     }
 
     // Connections
@@ -326,6 +342,7 @@ struct Node::Impl {
             [](const uint8_t* bytes, size_t size, void* data) {
                 const auto link = static_cast<Link*>(data)->shared_from_this();
                 if (link->tunnel) link->tunnel->on_message({bytes, size});
+                else if (link->clips) Clips::on_message(*link->clips, {bytes, size});
                 else if (link->state != Link::State::Ending) link->node->on_message(*link, bytes, size);
             },
             [](void* data) {
@@ -343,6 +360,7 @@ struct Node::Impl {
         link->stream = nullptr;
         link->file.close();
         if (link->tunnel) link->tunnel->closed();
+        if (link->clips) Clips::closed(*link->clips);
         std::erase(links, link);
         if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle)
             emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
@@ -533,6 +551,11 @@ struct Node::Impl {
         switch (type) {
             case Type::Tunnel:
                 return open_tunnel(link, reader);
+            case Type::Clips:
+                if (link.state != Link::State::Idle || !link.name.empty()) return false;
+                link.state = Link::State::Ending;  // No files on this one.
+                link.clips = clips->accept(link.stream, link.peer, reader);
+                return true;
             case Type::Offer: {
                 if (link.state != Link::State::Idle) return false;
                 const uint8_t version = reader.u8();
@@ -710,6 +733,22 @@ void Node::sync_folder(const Key& id) {
     {
         std::lock_guard lock(impl_->mutex);
         impl_->to_sync.push_back(id);
+    }
+    uv_async_send(&impl_->wake);
+}
+
+void Node::set_clip_peers(std::vector<Key> peers) {
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->new_clip_peers = std::move(peers);
+    }
+    uv_async_send(&impl_->wake);
+}
+
+void Node::send_clip(Clip clip) {
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->new_clip = std::make_shared<const Clip>(std::move(clip));
     }
     uv_async_send(&impl_->wake);
 }

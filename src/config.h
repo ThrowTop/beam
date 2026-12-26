@@ -18,6 +18,7 @@ struct Peer {
     std::string name;
     std::filesystem::path folder{};  // Where its files go; empty: the default folder.
     bool ssh = false;                // It may use this PC's SSH server.
+    bool clipboard = false;          // Shared with it, if it wants that too.
     bool operator==(const Peer&) const = default;
 };
 
@@ -74,6 +75,7 @@ public:
     void set_folder(std::filesystem::path folder) { folder_ = std::move(folder); }
     void set_folder_for(const Key& key, std::filesystem::path folder);  // Empty: the default.
     void set_ssh(const Key& key, bool on);
+    void set_clipboard(const Key& key, bool on);
     // Empty: the computer's name. False when other PCs would not take the name.
     bool set_name(const std::string& name);
     void set_visible(bool visible) { visible_ = visible; }

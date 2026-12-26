@@ -119,6 +119,17 @@ delete go to their Recycle Bin.
 The switch next to a folder pauses it, and **Sync now** compares everything again. Everybody with the code can read the
 folder. **New code** makes the old one useless, for all of them at once.
 
+## One clipboard for your PCs
+
+Copy on one PC, paste on the other: text and screenshots, straight from PC to PC and encrypted.
+
+Right-click the other PC's card and choose **Share the clipboard**, then do the same on that PC. It only works while both have it on,
+and either side can switch it off at any time. The card says whether it works.
+
+- What a password manager marks as private is not sent. If yours does not do that, a copied password goes to your other PC too.
+- Formatting is not sent, only the text. For files, drop them on the card.
+- A PC that is off does not get later what you copied meanwhile.
+
 ## Your way
 
 Choose where files from each PC go, hide this PC from the local network, start with Windows, add beam to the Start menu, or leave the

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "clipboard.h"
 #include "config.h"
 #include "discovery.h"
 #include "node.h"
@@ -67,6 +68,7 @@ public:
     std::vector<TransferRow> rows;  // Newest first
     std::vector<LinkRow> links;     // Newest first
     std::vector<FolderRow> folders;
+    std::map<Key, ClipState> clips;  // Of the PCs this one shares its clipboard with
     bool reachable = false;
     std::string problem;
     std::vector<Peer> nearby;  // On this network and not paired
@@ -104,6 +106,7 @@ public:
     void set_updates(bool on);
     void look_for_update();  // And installs it, in another process, which then reports to updated().
     void updated(const std::string& version, const std::string& problem);
+    void set_clipboard(const Key& peer, bool on);  // Shared once the other PC wants it too
     void set_ssh(const Key& peer, bool on);  // Whether it may use this PC's SSH server
 
     void send(const Key& peer, std::vector<std::string> paths);
@@ -131,6 +134,7 @@ private:
     void preferences_changed();
     void announce();
     void folders_changed();
+    void clips_changed();
     std::string add_folder(SharedFolder folder);
     void peers_changed();
     void update_menus();
@@ -145,6 +149,8 @@ private:
 
     std::unique_ptr<Config> config_;
     std::unique_ptr<Node> node_;
+    std::unique_ptr<Clipboard> clipboard_;  // While it is shared
+    std::vector<Key> clip_peers_;
     // Saying goodbye to the network takes a moment, so discovery starts and ends on other threads.
     struct Presence {
         std::mutex mutex;

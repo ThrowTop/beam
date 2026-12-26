@@ -61,18 +61,18 @@ endblock()
 add_compile_definitions(BEAM_VERSION="${PROJECT_VERSION}")
 
 # Everything but the interface: the command line, the app and the tests use it.
-add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp src/update.cpp)
+add_library(beam_core STATIC src/clip_image.cpp src/clips.cpp src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp src/update.cpp)
 target_compile_features(beam_core PUBLIC cxx_std_23)
 target_include_directories(beam_core PUBLIC src)
 target_compile_definitions(beam_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(beam_core PRIVATE -Wall -Wextra)
-target_link_libraries(beam_core PUBLIC hyperdht PRIVATE datachannel-static crypt32 dnsapi shell32 ole32 winhttp)
+target_link_libraries(beam_core PUBLIC hyperdht PRIVATE datachannel-static cabinet crypt32 dnsapi shell32 ole32 winhttp)
 target_include_directories(beam_core PRIVATE "${BEAM_DATACHANNEL_DIR}/deps/json/include")
 
 # One program for the window and the command line. The app is plain Win32, because it runs all day: no interface library, no
 # graphics card. It is a console program, so that it works in a terminal; its manifest keeps Windows 11 24H2 and later from
 # opening a console when it is started in any other way.
-add_executable(beam src/main.cpp src/app/main.cpp src/app/model.cpp src/app/shell.cpp src/app/menus.cpp src/app/install.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
+add_executable(beam src/main.cpp src/app/main.cpp src/app/model.cpp src/app/clipboard.cpp src/app/shell.cpp src/app/menus.cpp src/app/install.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
 target_compile_options(beam PRIVATE -Wall -Wextra)
 target_link_libraries(beam PRIVATE beam_core shell32 ole32 advapi32 gdi32 user32 dwmapi uxtheme uuid)
 target_sources(beam PRIVATE src/app/beam.manifest)
@@ -107,6 +107,8 @@ add_executable(beam-discovery-test EXCLUDE_FROM_ALL tests/discovery_test.cpp)
 target_link_libraries(beam-discovery-test PRIVATE beam_core hyperdht)
 add_executable(beam-tunnel-test EXCLUDE_FROM_ALL tests/tunnel_test.cpp)
 target_link_libraries(beam-tunnel-test PRIVATE beam_core ws2_32)
+add_executable(beam-clipboard-test EXCLUDE_FROM_ALL tests/clipboard_test.cpp src/app/clipboard.cpp)
+target_link_libraries(beam-clipboard-test PRIVATE beam_core user32)
 add_executable(beam-folder-test EXCLUDE_FROM_ALL tests/folder_test.cpp)
 target_link_libraries(beam-folder-test PRIVATE beam_core)
 if(BEAM_CHECKED)

@@ -32,11 +32,15 @@ ends: the present only, no history. Updated 2026-12-26.
   both of the owner's PCs with v0.1.2. v0.1.3 is one file, so everything older must be replaced by hand.
 - **SSH through beam** works from the PC to the laptop: `ssh`, and `scp` of 100 MB both ways with equal hashes, at 4 to 5 MB/s. Connecting
   takes 1 s. `beam ssh-pipe` and `beam allow-ssh`. beam must run on the other PC.
+- **Shared clipboard** (owner's wish, 2026-12-26; not released yet): "Share the clipboard" in the right-click menu of a PC's card, on both PCs. Text and
+  pictures. The card shows its state. From the PC to the laptop and back: 31 ms for text, 5 s for 10 MB. With its
+  connection open, an idle beam takes as much as without: 6 MB, 5 threads, 6 wakeups a second (measured for 45 s).
+  An older beam hangs up, and the card then says "not reached".
 - **Icon:** the window's light from above, orange on near-black, past the bottom edge, in a fine gradient; picked by the
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.3, one file, built on GitHub, not signed.
-- **Installed:** v0.1.3 on the PC and the laptop, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
+- **Installed:** v0.1.3 with the shared clipboard, switched off, on the PC and the laptop, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
   somebody to open beam there. The owner has been asked.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
@@ -47,6 +51,7 @@ ends: the present only, no history. Updated 2026-12-26.
 
 ## Not tested
 
+- The shared clipboard with the real clipboards of two PCs, after sleep, and its idle use after 25 minutes.
 - beam between two PCs on different networks after pairing. Two mobile networks, where it may well fail.
 - A finished download in Safari: whether the files reach the Files app. Links in Firefox.
 - In the app: the file and folder dialogs, "Received files" and "Show", pairing by code, the start at sign-in

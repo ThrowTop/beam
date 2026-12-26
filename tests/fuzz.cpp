@@ -2,6 +2,8 @@
 // It includes the source, to reach both sides without a network.
 
 #include "../src/folders.cpp"
+#include "../src/clip_image.h"
+#include "../src/clips.h"
 
 using namespace beam;
 
@@ -45,6 +47,22 @@ void to_owner(std::span<const uint8_t> input) {
     }
 }
 
+// Both sides of a shared clipboard read the same messages.
+void to_clipboard(std::span<const uint8_t> input) {
+    Clips clips(&loop, nullptr, [](const Key&, Clip clip) { if (clip.bytes.empty() || clip.bytes.size() > kMaxClip) std::abort(); }, [](const Key&, ClipState) {});
+    clips.set({Key{}});
+    clips.send(std::make_shared<const Clip>(Clip{Clip::Kind::Text, {'a'}}));
+    const uint8_t version = kClipVersion;
+    Reader greeting({&version, 1});
+    const auto link = clips.accept(nullptr, Key{}, greeting);
+    while (!input.empty()) {
+        const size_t size = std::min<size_t>(input[0], input.size() - 1);
+        Clips::on_message(*link, input.subspan(1, size));
+        input = input.subspan(1 + size);
+    }
+    Clips::closed(*link);
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerInitialize(int*, char***) {
@@ -55,7 +73,7 @@ extern "C" int LLVMFuzzerInitialize(int*, char***) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 1) return 0;
     const std::span<const uint8_t> input(data + 1, size - 1);
-    switch (data[0] % 3) {
+    switch (data[0] % 5) {
         case 0: {
             // Past the greeting, which chance would rarely find.
             std::vector<uint8_t> all = {2, 1, 1};
@@ -64,6 +82,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             break;
         }
         case 1: to_owner(input); break;
+        case 3: to_clipboard(input); break;
+        case 4:
+            if (const auto image = clean_image(input); !image.empty() && clean_image(image) != image) std::abort();
+            unpack_image(input);
+            break;
         case 2:
             if (const auto code = folder_code({reinterpret_cast<const char*>(input.data()), input.size()}); code && folder_code(to_text(*code)) != code) std::abort();
             break;

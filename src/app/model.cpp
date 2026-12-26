@@ -71,6 +71,22 @@ bool Model::start(Config config, bool test, std::string& error) {
             changed();
         });
     };
+    options.on_clip = [this](const Key& key, Clip clip) {
+        shell::post([this, key, clip = std::move(clip)] {
+            const Peer* peer = config_->find(key);
+            if (!peer || !peer->clipboard) return;
+            if (clipboard_) return clipboard_->put(clip);
+            std::printf("Clipboard from %s: kind %d, %zu bytes\n", peer->name.c_str(), int(clip.kind), clip.bytes.size());  // A test
+            std::fflush(stdout);
+        });
+    };
+    options.on_clip_state = [this](const Key& key, ClipState state) {
+        shell::post([this, key, state] {
+            if (!std::ranges::contains(clip_peers_, key)) return;
+            clips[key] = state;
+            changed();
+        });
+    };
     options.recycle = [home = config_->home()](const std::vector<std::filesystem::path>& paths) {
         static std::atomic<int> last = 0;
         return shell::recycle_elsewhere(paths, home / (L"recycle-" + std::to_wstring(++last) + L".txt"));
@@ -117,6 +133,7 @@ void Model::stop() {
         presence_->discovery.reset();
     }
     shares_.clear();
+    clipboard_.reset();
     node_.reset();
 }
 
@@ -150,6 +167,7 @@ void Model::unpair(const std::string& name) {
 
 void Model::peers_changed() {
     peers = config_->peers();
+    clips_changed();
     found_changed();
     update_menus();
 }
@@ -166,6 +184,7 @@ bool Model::registered_now() const { return beam::is_registered(test_ ? config_-
 void Model::refresh() {
     config_->reload();
     peers = config_->peers();
+    clips_changed();
     registered_ = registered_now();
     update_sometimes();
     preferences_changed();
@@ -205,6 +224,25 @@ void Model::set_peer_folder(const Key& peer, std::filesystem::path folder) {
 
 void Model::set_ssh(const Key& peer, bool on) {
     change([&](Config& config) { config.set_ssh(peer, on); });
+}
+
+void Model::set_clipboard(const Key& peer, bool on) {
+    change([&](Config& config) { config.set_clipboard(peer, on); });
+    clips_changed();
+}
+
+void Model::clips_changed() {
+    std::vector<Key> wanted;
+    for (const Peer& peer : config_->peers())
+        if (peer.clipboard) wanted.push_back(peer.key);
+    if (wanted == clip_peers_) return;
+    clip_peers_ = wanted;
+    std::erase_if(clips, [&](const auto& one) { return !std::ranges::contains(clip_peers_, one.first); });
+    node_->set_clip_peers(std::move(wanted));
+    // A test leaves the owner's clipboard alone.
+    if (clip_peers_.empty() || test_) clipboard_.reset();
+    else if (!clipboard_) clipboard_ = std::make_unique<Clipboard>([node = node_.get()](Clip clip) { node->send_clip(std::move(clip)); });
+    changed();
 }
 
 void Model::set_visible(bool on) {
