@@ -29,7 +29,7 @@ ends: the present only, no history. Updated 2026-12-26.
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.1, not signed. beam does not update itself.
-- **Installed:** both PCs run v0.1.1.
+- **Installed:** the PC runs v0.1.1. The laptop has the build just before it: shared folders, but the old menus. Update it.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
 - **A link between two networks** works: from the PC at home to Safari on an iPhone on 5G, 7 MB/s. The owner
@@ -47,10 +47,10 @@ ends: the present only, no history. Updated 2026-12-26.
 
 ## Next
 
-1. **A shell on the other PC, for agents** (owner, 2026-12-26): not one of our own, but Windows' OpenSSH server carried through
-   beam: beam only connects a local port to the other PC's SSH port, for a paired PC that was allowed it with a switch.
-   `ssh`, `scp` and `sftp` then work as they are. To find out first: a program started over SSH on Windows runs without a
-   desktop, so tests that need a window need another way to start them.
+1. **SSH through beam** (owner, 2026-12-26: agents work on the main PC and test on the laptop): `beam ssh-pipe` and `beam allow-ssh`
+   are built and tested with an echo server, not yet with a real `ssh`, and are in no release. The laptop needs Windows' OpenSSH
+   server (details in `docs/local.md`). Then: real `ssh` and `scp`, how to start programs that need a window (over SSH they run without a
+   desktop), a README section, v0.1.2.
 2. **For agents** (owner, 2026-12-25): `--json`, status and progress in `beam.exe`, then a small `beam mcp`
    server over stdin and stdout, in C++. `beam send` works beside a running `beam-app`; `beam receive` does not.
 
