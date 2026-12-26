@@ -70,7 +70,8 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   network needs its own count of taken bytes, as in `tunnel`.
 - Never use libuv's thread pool (`uv_queue_work`, `uv_fs_*` with a callback): its threads never end and take 32 MB.
 - The other end of a link is the page in `C:\custom\code\site\throwtop.github.io` (throwtop.dev/beam),
-  and its signalling a free Cloudflare Worker, `beam-signal`. Installed copies of beam outlive a page
+  and its signalling a free Cloudflare Worker, `beam-signal`. Work on beam may change the page in `beam/` there
+  (owner), by that repository's `AGENTS.md` and `SITE.md`; when beam changes, check that the page still says the truth. Installed copies of beam outlive a page
   version: a change to their messages must keep working with the other side's old version. No relay
   or paid service (owner).
 - WebRTC is libdatachannel 0.25.0 (MPL-2.0) with Mbed TLS 3.6.8, static, from `C:\custom\repos`;
