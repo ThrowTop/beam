@@ -2,7 +2,7 @@
 // beam in the right-click menu of files and folders: one item that opens into the paired PCs and "Anyone, with a link".
 //
 // It is made of registry entries, so nothing of beam is loaded into Explorer, and file managers that show the system's
-// menu have it too. A click makes Windows start "beam-app --verb", which gets all selected files at once.
+// menu have it too. A click makes Windows start "beam --verb", which gets all selected files at once.
 
 #include <filesystem>
 #include <optional>

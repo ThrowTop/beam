@@ -1,13 +1,13 @@
-// beam's background program: the network, an icon in the notification area and, while it is open, the window.
+// beam's app: the network, an icon in the notification area and, while it is open, the window.
 //
-//   beam-app [--home <folder>] [--background] [--send <name> <path>... | --link <path>...]
+//   beam [--home <folder>] [--background] [--send <name> <path>... | --link <path>...]
 //
-// Windows starts it as "beam-app --verb" for a click in the right-click menu (menus.h).
+// Windows starts it as "beam --verb" for a click in the right-click menu (menus.h).
 // It also starts itself for work that loads Explorer's libraries, which must not stay in memory:
 // --menus, --open <folder>, --recycle <list>, --choose and --update.
 //
-// "beam-app --register" puts it into the Start menu and the list of installed apps, "--register off" takes it out. Uninstalling it there starts
-// "beam-app --unregister", which takes everything of beam out of Windows.
+// "beam --register" puts it into the Start menu and the list of installed apps, "--register off" takes it out. Uninstalling it there starts
+// "beam --unregister", which takes everything of beam out of Windows.
 
 #include <windows.h>
 
@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <memory>
 
+#include "app.h"
 #include "install.h"
 #include "menus.h"
 #include "model.h"
@@ -38,8 +39,9 @@ void write_menus(const std::filesystem::path& home, bool test) {
         update_menu(shell::program(), config->peers(), config->menu(), test ? home : std::filesystem::path());
         if (!test) remove_old_menus();
     }
-    remove_old_programs(std::filesystem::path(shell::program()).parent_path());
+    remove_old_program(shell::program());
     // beam may have moved, or be a new version.
+    if (!test && shell::starts_at_sign_in()) shell::set_starts_at_sign_in(true);
     const std::filesystem::path test_home = test ? home : std::filesystem::path();
     if (is_registered(test_home)) set_registered(shell::program(), true, test_home);
 }
@@ -62,8 +64,8 @@ int unregister(const std::filesystem::path& home, bool test) {
     }
     if (test) return ok ? 0 : 1;
     if (ok) {
-        shell::show_message("beam is no longer part of Windows. To delete it too, delete its folder:\n\n" +
-                            to_utf8(std::filesystem::path(shell::program()).parent_path().native()) +
+        shell::show_message("beam is no longer part of Windows. To delete it too, delete this file:\n\n" +
+                            to_utf8(shell::program()) +
                             "\n\nYour pairings and settings are in:\n\n" + to_utf8(home.native()));
     } else {
         shell::show_error("beam could not be taken out of Windows. " + error);
@@ -73,12 +75,12 @@ int unregister(const std::filesystem::path& home, bool test) {
 
 }  // namespace
 
-int main() {
+int beam::app_main(const std::vector<std::string>& arguments) {
+    if (DWORD ids[2]; GetConsoleProcessList(ids, 2) == 1) FreeConsole();  // Before Windows 11 24H2: opened just for beam.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::filesystem::path home = default_home();
     bool test = false, background = false, clicked = false;
     Request request;
-    const std::vector<std::string> arguments = shell::arguments();
     const auto rest = [&](size_t i) { return std::vector<std::string>(arguments.begin() + long(i), arguments.end()); };
     std::string choose;
     HWND owner = nullptr;
@@ -104,7 +106,7 @@ int main() {
             const auto config = Config::open(home, error);
             if (!config) return 1;
             // A test takes releases from its own folder.
-            const UpdateResult result = update(std::filesystem::path(shell::program()).parent_path(), BEAM_VERSION,
+            const UpdateResult result = update(shell::program(), BEAM_VERSION,
                                                test ? home / L"releases" : std::filesystem::path());
             Request done{Request::Kind::Updated, result.version, {}};
             if (!result.problem.empty()) done.paths.push_back(result.problem);
@@ -161,6 +163,11 @@ int main() {
         OleUninitialize();
         return 0;
     }
+    // From a terminal: the terminal must not wait for the app, nor end it.
+    if (DWORD ids[2]; !test && GetConsoleProcessList(ids, 2) > 0) {
+        shell::run_self(arguments);
+        return 0;
+    }
     if (!shell::become_only_instance(name, request)) return 0;
 
     shell::start_posting();
@@ -176,7 +183,7 @@ int main() {
         tray->notify(title, text, std::move(on_click));
     };
     model.watching = [&] { return window.in_front(); };
-    tray = std::make_unique<Tray>([&] { window.show(); }, [&]() -> std::vector<MenuItem> {
+    tray = std::make_unique<Tray>([&] { window.show_or_minimize(); }, [&]() -> std::vector<MenuItem> {
         return {{L"Open beam", [&] { window.show(); }},
                 {L"Received files", [&] { shell::open_folder(model.folder()); }},
                 {L"Copy this PC's code", [&] { model.copy(model.code()); }},

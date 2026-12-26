@@ -7,8 +7,8 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - beam runs all day, so its background must cost next to nothing (owner). The app is plain Win32 with no
   interface library and no graphics card (owner). Threads wait on Windows: no polling, no
   timers of our own. The window exists only while it is open. What loads Explorer's libraries (file
-  dialogs, shortcuts, opening folders) runs in a second `beam-app` that ends right after (`shell::run_self`).
-  After a change, measure an idle `beam-app --background`: about 6 MB private, 8 threads, 5 wakeups/s.
+  dialogs, shortcuts, opening folders) runs in a second `beam` that ends right after (`shell::run_self`).
+  After a change, measure an idle `beam --background`: about 6 MB private, 8 threads, 5 wakeups/s.
 - The window looks like throwtop.dev, not like Windows (owner): near-black, one light from above, square
   edges, dashed places to drop files, Barlow, one orange. Always dark. Colours are at the top of `window.cpp`.
 - The network is our copy of hyperdht-cpp in `C:\custom\repos\hyperdht-cpp`: we maintain and fix it
@@ -27,20 +27,24 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (the right-click
   menu), `install` (Start menu, list of installed apps), `shell` (the rest of Windows).
 - The right-click menu has one item, "Beam", that opens into the paired PCs and a link (owner). It is registry entries only, so
-  nothing of beam runs inside Explorer; Filey shows it as part of the system's menu. Windows starts `beam-app --verb` for a click.
+  nothing of beam runs inside Explorer; Filey shows it as part of the system's menu. Windows starts `beam --verb` for a click.
   Clicks on entries with a long key name do nothing, without an error. In a test it is only on `*.beam-test` files; take it out
   after a window test (`HKCU\Software\Classes\SystemFileAssociations\.beam-test`). In Filey's `Actions.conf` only the lines
   between beam's two comments, from 0.1.0, are beam's: `remove_old_filey` takes them out. Never touch the others.
-- beam stays in the folder it was unpacked to (no installer). `beam-app --unregister` takes everything of beam out of Windows, and is
+- One program, `beam.exe`, is the app and the command line, and a release is only that file (owner). It is a console program; its manifest keeps
+  Windows 11 24H2 and later from opening a console. Whatever it starts of itself is `DETACHED_PROCESS`. The licenses are in it
+  (`assets/licenses.txt`; `tools/licenses.ps1` makes it again after a library changes).
+- beam stays where its file is (no installer). `beam --unregister` takes everything of beam out of Windows, and is
   what the list of installed apps starts: whatever new thing beam puts into Windows must go there too.
 - Updates (owner): from the GitHub releases, optional, on by default. beam looks when it starts and when its window opens, at most once a day,
-  in a second `beam-app` (`--update`): no timer. No signature (owner: overkill); https and a SHA-256. An old `beam-app` that still runs starts the new one as its helper, so the helper modes and the requests between two
-  `beam-app` (`shell::Request`) must keep working with the version before.
+  in a second `beam` (`--update`): no timer. No signature (owner: overkill), only https. An old `beam` that still runs starts the new one as its helper, so the helper
+  modes and the requests between two `beam` (`shell::Request`) must keep working with the version before.
 - The icon is the window's light: orange, falling from the top edge of a near-black tile past its bottom, in a fine
   gradient from a hot middle to a clear edge (owner).
   `assets/icon.png` is it at 256 px, `assets/beam.ico` at all sizes; replace both together. They are drawn with an
   AppleUIKit icon composer, as in the owner's other apps; no icon tools in this repository (owner). `draw_sign`
   in `tray.cpp` draws the tray's.
+- A click on the icon in the notification area minimizes a window that can be seen, and otherwise shows it (owner).
 - Test the window with `--home <test folder>`: it then opens on the second monitor without taking the
   front, Windows is left alone, and links and notifications are printed. Click with posted messages (`WM_LBUTTONDOWN`/`UP`, client
   coordinates) and capture with `tools/test-window.ps1`. Never use the owner's mouse, keyboard or main monitor.
@@ -77,7 +81,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
   not show that hole punching works between two networks.
 - The owner's PCs run a copy in `%LOCALAPPDATA%\Programs\beam`. After a change, quit beam there,
-  copy both programs over it and start it again (`docs/local.md`); both PCs need the same `kVersion`.
+  copy the program over it and start it again (`docs/local.md`); both PCs need the same `kVersion`.
 - beam must work without a Windows Firewall rule. On one network the receiving side opens its own
   firewall first (`open_firewall_to_lan_client` in hyperdht-cpp's `server.cpp`).
 - Keep owner guidance here or in `docs/`, never in an agent's own memory.

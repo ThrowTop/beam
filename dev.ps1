@@ -4,7 +4,7 @@ Builds and tests beam. Needs clang, cmake (4.3+) and ninja on PATH, and python f
 
 .EXAMPLE
 ./dev.ps1 -Task deps       # once: gets the libraries into deps
-./dev.ps1                  # build/release/beam.exe and beam-app.exe
+./dev.ps1                  # build/release/beam.exe
 ./dev.ps1 -Task test       # file rules, then real transfers and shared folders over the public DHT (about a minute)
 ./dev.ps1 -Task fuzz       # shared folders and broken messages in a build that finds memory errors (about a minute)
 #>
@@ -79,7 +79,7 @@ try {
         return
     }
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
-    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test', 'beam-tunnel-test' } else { 'beam', 'beam-app' }
+    $targets = if ($Task -eq 'test') { 'beam', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test', 'beam-tunnel-test' } else { 'beam' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)
     if ($Task -eq 'test') {
         # They do not depend on each other, so they run together.
@@ -88,7 +88,7 @@ try {
         $menu = Start-ThreadJob {
             $work = Join-Path ([IO.Path]::GetTempPath()) "beam-menu-test-$PID"
             New-Item -ItemType Directory $work | Out-Null
-            $lines = & "$using:build/beam-menu-test.exe" "$using:build/beam-app.exe" $work
+            $lines = & "$using:build/beam-menu-test.exe" "$using:build/beam.exe" $work
             $failed = $LASTEXITCODE -ne 0
             Remove-Item -Recurse -Force $work
             if ($failed) { $lines; throw 'beam-menu-test failed.' }

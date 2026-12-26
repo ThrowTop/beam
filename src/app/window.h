@@ -25,6 +25,7 @@ public:
     ~Window() { close(); }
 
     void show();  // Opens it, or brings it to the front.
+    void show_or_minimize();  // A click on the icon in the notification area
     void go(Page page);
     void close();
     void refresh();  // The model changed.

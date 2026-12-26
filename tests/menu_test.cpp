@@ -1,7 +1,7 @@
 // beam's right-click menu as Explorer and Filey use it: asks Windows for the menu of three files and a click on each of
-// beam's entries, and takes what the clicked beam-app hands over. No window opens and no network is used.
+// beam's entries, and takes what the clicked beam hands over. No window opens and no network is used.
 //
-//   beam-menu-test <beam-app.exe> <empty work folder>
+//   beam-menu-test <beam.exe> <empty work folder>
 //   beam-menu-test --show <path>...                       the installed beam's entries for these files
 
 #include <windows.h>

@@ -1,4 +1,4 @@
-// The beam command line.
+// The beam command line. Without a command, beam is the app: src/app/main.cpp.
 
 #include <windows.h>
 
@@ -12,6 +12,8 @@
 #include <map>
 #include <mutex>
 
+#include "app/app.h"
+#include "app/shell.h"
 #include "config.h"
 #include "discovery.h"
 #include "folder_files.h"
@@ -26,6 +28,7 @@ namespace {
 
 constexpr const char* kUsage = R"(beam: send files straight to your other PCs, on any network.
 
+  beam                          the window
   beam code                     this PC's code
   beam nearby                   PCs running beam on this network, with their codes
   beam pair <code> <name>       allow a PC and give it a name (do this on both PCs)
@@ -42,6 +45,7 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam unregister               quit the app and take everything of beam out of Windows
   beam update                   get the newest version; it runs from the next start of the app
   beam ssh-pipe <name>          for ssh: -o ProxyCommand="beam ssh-pipe <name>"
+  beam licenses                 of beam and the software in it
 
 Add --home <folder> first to use another settings folder.
 )";
@@ -261,42 +265,32 @@ int run_link(std::vector<SourceFile> files) {
     return finished.wait();
 }
 
-std::filesystem::path own_folder() {
-    std::wstring program(32768, L'\0');
-    program.resize(GetModuleFileNameW(nullptr, program.data(), DWORD(program.size())));
-    return std::filesystem::path(program).parent_path();
-}
-
-// The app does it: this program has nothing of Explorer.
-int run_app(const std::wstring& arguments) {
-    const std::wstring program = (own_folder() / L"beam-app.exe").native();
-    std::wstring line = L"\"" + program + L"\" " + arguments;
-    STARTUPINFOW startup{};
-    startup.cb = sizeof startup;
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
-        return fail("beam-app.exe is not next to this program");
-    AllowSetForegroundWindow(process.dwProcessId);
-    WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD result = 1;
-    GetExitCodeProcess(process.hProcess, &result);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return result == 0 ? 0 : fail("that did not work");
+int print_licenses() {
+    const HRSRC found = FindResourceW(nullptr, L"BEAM_LICENSES", RT_RCDATA);
+    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+    if (!loaded) return fail("they are not in this build");
+    std::fwrite(LockResource(loaded), 1, SizeofResource(nullptr, found), stdout);
+    return 0;
 }
 
 int run(std::vector<std::wstring> args) {
     std::filesystem::path home = default_home();
-    std::wstring app_home;
+    std::vector<std::string> app_arguments;
     if (args.size() >= 2 && args[0] == L"--home") {
         home = args[1];
-        app_home = L"--home \"" + std::filesystem::absolute(home).native() + L"\" ";
+        app_arguments = {"--home", to_utf8(std::filesystem::absolute(home).native())};
         args.erase(args.begin(), args.begin() + 2);
     }
     const std::string command = args.empty() ? "" : to_utf8(args[0]);
-    if (command.empty() || command == "help" || command == "--help") {
+    if (command == "help" || command == "--help") {
         std::fputs(kUsage, stdout);
-        return command.empty() ? 1 : 0;
+        return 0;
+    }
+    if (command == "licenses") return print_licenses();
+    if (command.empty() || command.starts_with("--")) return app_main(shell::arguments());
+    if ((command == "register" || command == "unregister") && args.size() == 1) {
+        app_arguments.push_back("--" + command);
+        return app_main(app_arguments) == 0 ? 0 : fail("that did not work");
     }
 
     std::string error;
@@ -340,9 +334,8 @@ int run(std::vector<std::wstring> args) {
         for (const Peer& peer : config->peers()) std::printf("%s  %s\n", to_code(peer.key).c_str(), peer.name.c_str());
         return 0;
     }
-    if ((command == "register" || command == "unregister") && args.size() == 1) return run_app(app_home + L"--" + args[0]);
     if (command == "update" && args.size() == 1) {
-        const UpdateResult result = update(own_folder(), BEAM_VERSION, app_home.empty() ? std::filesystem::path() : home / L"releases");
+        const UpdateResult result = update(shell::program(), BEAM_VERSION, app_arguments.empty() ? std::filesystem::path() : home / L"releases");
         if (!result.problem.empty()) return fail(result.problem);
         if (result.version == BEAM_VERSION) std::printf("beam " BEAM_VERSION " is the newest version.\n");
         else std::printf("beam %s is installed. If the app runs, quit it and start it again.\n", result.version.c_str());

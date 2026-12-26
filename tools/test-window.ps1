@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Captures the window of a running beam-app without disturbing the owner.
+Captures the window of a running beam without disturbing the owner.
 
 .DESCRIPTION
 Moves the window to the second monitor and captures it with PrintWindow. It sends
@@ -29,7 +29,7 @@ public static class TestWindow {
 
 $process = Get-Process -Id $Id
 $window = $process.MainWindowHandle
-if ($window -eq [IntPtr]::Zero) { throw 'beam-app has no window' }
+if ($window -eq [IntPtr]::Zero) { throw 'beam has no window' }
 
 # SWP_NOZORDER | SWP_NOACTIVATE, plus SWP_NOSIZE when no size is given.
 $second = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary } | Select-Object -First 1

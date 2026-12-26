@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.3)
-project(beam VERSION 0.1.2 LANGUAGES C CXX)
+project(beam VERSION 0.1.3 LANGUAGES C CXX)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "beam builds with Clang; found ${CMAKE_CXX_COMPILER_ID}.")
@@ -69,17 +69,15 @@ target_compile_options(beam_core PRIVATE -Wall -Wextra)
 target_link_libraries(beam_core PUBLIC hyperdht PRIVATE datachannel-static crypt32 dnsapi shell32 ole32 winhttp)
 target_include_directories(beam_core PRIVATE "${BEAM_DATACHANNEL_DIR}/deps/json/include")
 
-add_executable(beam src/main.cpp)
+# One program for the window and the command line. The app is plain Win32, because it runs all day: no interface library, no
+# graphics card. It is a console program, so that it works in a terminal; its manifest keeps Windows 11 24H2 and later from
+# opening a console when it is started in any other way.
+add_executable(beam src/main.cpp src/app/main.cpp src/app/model.cpp src/app/shell.cpp src/app/menus.cpp src/app/install.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
 target_compile_options(beam PRIVATE -Wall -Wextra)
-target_link_libraries(beam PRIVATE beam_core shell32)
+target_link_libraries(beam PRIVATE beam_core shell32 ole32 advapi32 gdi32 user32 dwmapi uxtheme uuid)
+target_sources(beam PRIVATE src/app/beam.manifest)
 
-# The app: plain Win32, because it runs all day. No interface library, no graphics card.
-add_executable(beam-app src/app/main.cpp src/app/model.cpp src/app/shell.cpp src/app/menus.cpp src/app/install.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
-target_compile_options(beam-app PRIVATE -Wall -Wextra)
-target_link_libraries(beam-app PRIVATE beam_core shell32 ole32 advapi32 gdi32 user32 dwmapi uxtheme uuid)
-target_link_options(beam-app PRIVATE -Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup)
-
-# The icon of both programs.
+# The icon.
 set(BEAM_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/beam.ico")
 if(EXISTS "${BEAM_ICON}")
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/beam.rc" CONTENT "IDI_ICON1 ICON \"${BEAM_ICON}\"
@@ -90,9 +88,10 @@ FILEVERSION ${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_
 ")
     set_property(SOURCE "${CMAKE_BINARY_DIR}/generated/beam.rc" APPEND PROPERTY OBJECT_DEPENDS "${BEAM_ICON}")
     target_sources(beam PRIVATE "${CMAKE_BINARY_DIR}/generated/beam.rc")
-    # The font of throwtop.dev; assets/barlow-license.txt.
-    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/font.rc" CONTENT "BEAM_FONT RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/assets/barlow.ttf\"\n")
-    target_sources(beam-app PRIVATE "${CMAKE_BINARY_DIR}/generated/beam.rc" "${CMAKE_BINARY_DIR}/generated/font.rc")
+    # The font of throwtop.dev, and the licenses.
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/font.rc" CONTENT "BEAM_FONT RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/assets/barlow.ttf\"\nBEAM_LICENSES RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/assets/licenses.txt\"\n")
+    set_property(SOURCE "${CMAKE_BINARY_DIR}/generated/font.rc" APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/licenses.txt")
+    target_sources(beam PRIVATE "${CMAKE_BINARY_DIR}/generated/font.rc")
 endif()
 
 add_executable(beam-drag EXCLUDE_FROM_ALL tests/drag.cpp)

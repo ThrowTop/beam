@@ -139,61 +139,51 @@ int main() {
     }
     {
         // Updates, from a folder.
-        const auto place = home / L"releases", folder = home / L"program", parts = home / L"parts";
-        for (const auto& one : {place, folder, parts}) std::filesystem::create_directories(one);
-        const std::string zeros(64, '0');
-        check(beam::read_release("beam 1.2.3 " + zeros + "\r\n").has_value(), "a release");
-        for (const std::string& text : {std::string(), std::string("beam"), std::string("beam "), "beam 1.2.3" + zeros, "beam 1.2 " + zeros, "beam 1.2.3.4 " + zeros,
-                                        "beam 1.-2.3 " + zeros, "beam 1.2.99999999999 " + zeros, "beam 1.2.3 " + zeros + "0", std::string("beam 1.2.3 x"), "Not found " + zeros})
-            check(!beam::read_release(text), text.c_str());
+        const auto place = home / L"releases", folder = home / L"program", program = folder / L"beam (1).exe";
+        const auto version = place / L"v1.2.3";
+        for (const auto& one : {version, folder}) std::filesystem::create_directories(one);
+        check(beam::version_in("https://github.com/ThrowTop/beam/releases/download/v1.20.3/beam.exe") == std::array{1, 20, 3}, "a release");
+        for (const char* text : {"", "/beam.exe", "/v/beam.exe", "/v1.2/beam.exe", "/v1.2.3.4/beam.exe", "/v1.-2.3/beam.exe", "/v1.2.99999999999/beam.exe",
+                                 "/v1.2.3", "/v1.2.3/beam.exe?x", "/v1.2.3/other.exe", "1.2.3/beam.exe", "/v 1.2.3/beam.exe"})
+            check(!beam::version_in(text), text);
 
-        for (const wchar_t* file : {L"beam.exe", L"beam-app.exe", L"LICENSES.txt"}) {
-            beam::write_all(parts / file, "new");
-            beam::write_all(folder / file, "old");
-        }
-        const std::wstring zip = (place / L"beam-1.2.3-windows-x64.zip").native();
-        _wsystem((L"%SystemRoot%\\System32\\tar.exe -a -cf \"" + zip + L"\" -C \"" + parts.native() + L"\" beam.exe beam-app.exe LICENSES.txt").c_str());
-        const std::string packed = beam::read_all(zip).value_or("");
-        beam::Key hash;
-        crypto_hash_sha256(hash.data(), reinterpret_cast<const uint8_t*>(packed.data()), packed.size());
-        check(!packed.empty(), "a zip for the update");
-        const auto in_folder = [&](const wchar_t* file) { return beam::read_all(folder / file).value_or(""); };
+        const auto now = [&] { return beam::read_all(program).value_or(""); };
         const auto files = [&] { return std::distance(std::filesystem::directory_iterator(folder), {}); };
-
-        beam::write_all(place / L"update.txt", "beam 1.2.3 " + zeros);
-        auto result = beam::update(folder, "1.2.2", place);
-        check(!result.problem.empty() && result.version == "1.2.2" && in_folder(L"beam.exe") == "old" && files() == 3, "a damaged zip");
-        beam::write_all(place / L"update.txt", "beam 1.2.3 " + beam::to_code(hash) + "\n");
-        for (const char* version : {"1.2.3", "1.3.0", "2.0.0"}) {
-            result = beam::update(folder, version, place);
-            check(result.problem.empty() && result.version == version && in_folder(L"beam.exe") == "old", "nothing newer");
+        beam::write_all(program, "old");
+        auto result = beam::update(program, "1.2.2", place);
+        check(!result.problem.empty() && result.version == "1.2.2" && now() == "old" && files() == 1, "a release without beam.exe");
+        beam::write_all(version / L"beam.exe", "new");
+        for (const char* same : {"1.2.3", "1.3.0", "2.0.0"}) {
+            result = beam::update(program, same, place);
+            check(result.problem.empty() && result.version == same && now() == "old", "nothing newer");
         }
         {
-            // One of them cannot be replaced: nothing changes.
-            const HANDLE held = CreateFileW((folder / L"LICENSES.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-            result = beam::update(folder, "1.2.2", place);
+            const HANDLE held = CreateFileW(program.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            result = beam::update(program, "1.2.2", place);
             CloseHandle(held);
-            check(!result.problem.empty() && in_folder(L"beam.exe") == "old" && in_folder(L"beam-app.exe") == "old" && files() == 3, "all files or none");
+            check(!result.problem.empty() && now() == "old" && files() == 1, "a program that cannot be replaced");
         }
-        // A program that runs is replaced too.
+        // One that runs can.
         wchar_t windows[MAX_PATH];
         GetSystemDirectoryW(windows, MAX_PATH);
-        CopyFileW((std::filesystem::path(windows) / L"ping.exe").c_str(), (folder / L"beam-app.exe").c_str(), FALSE);
-        std::wstring line = L"\"" + (folder / L"beam-app.exe").native() + L"\" -n 60 127.0.0.1";
+        CopyFileW((std::filesystem::path(windows) / L"ping.exe").c_str(), program.c_str(), FALSE);
+        std::wstring line = L"\"" + program.native() + L"\" -n 60 127.0.0.1";
         STARTUPINFOW startup{};
         startup.cb = sizeof startup;
         PROCESS_INFORMATION running{};
         check(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &running), "a running program");
-        result = beam::update(folder, "1.2.2", place);
-        check(result.problem.empty() && result.version == "1.2.3" && in_folder(L"beam.exe") == "new" && in_folder(L"beam-app.exe") == "new" && files() == 6, "an update");
-        beam::remove_old_programs(folder);
-        check(files() == 4, "the running program stays");
+        result = beam::update(program, "1.2.2", place);
+        check(result.problem.empty() && result.version == "1.2.3" && now() == "new" && files() == 2, "an update");
+        beam::remove_old_program(program);
+        check(files() == 2, "the running program stays");
+        result = beam::update(program, "1.2.2", place);
+        check(result.problem.empty() && now() == "new" && files() == 3, "a second update while the first program still runs");
         TerminateProcess(running.hProcess, 0);
         WaitForSingleObject(running.hProcess, 5000);
         CloseHandle(running.hThread);
         CloseHandle(running.hProcess);
-        beam::remove_old_programs(folder);
-        check(files() == 3, "nothing is left behind");
+        beam::remove_old_program(program);
+        check(files() == 1, "nothing is left behind");
     }
     std::filesystem::remove_all(home);
     std::printf("%s\n", failures ? "files: failed" : "files: passed");

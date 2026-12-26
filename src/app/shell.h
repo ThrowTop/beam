@@ -2,7 +2,7 @@
 // What the app needs from Windows: one running instance, helper processes, Explorer, sign-in start.
 //
 // beam runs all day, so what loads Explorer's libraries (dialogs, shortcuts, opening folders) runs in
-// a second beam-app that ends right after: run_self().
+// a second beam that ends right after: run_self().
 
 #include <filesystem>
 #include <functional>

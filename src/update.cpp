@@ -4,14 +4,11 @@
 
 #include <winhttp.h>
 
-#include <sodium.h>
-
 #include <charconv>
 #include <functional>
 #include <memory>
 #include <vector>
 
-#include "config.h"
 #include "files.h"
 
 namespace beam {
@@ -20,9 +17,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t kReleases[] = L"https://github.com/ThrowTop/beam/releases";
-constexpr size_t kMaxZip = 200 << 20;
-constexpr std::array kFiles = {L"beam.exe", L"beam-app.exe", L"LICENSES.txt"};
+constexpr wchar_t kNewest[] = L"https://github.com/ThrowTop/beam/releases/latest/download/beam.exe";
+constexpr uint64_t kMaxSize = 200 << 20;
 
 struct Closer {
     void operator()(void* handle) const { WinHttpCloseHandle(handle); }
@@ -38,23 +34,26 @@ bool take_number(std::string_view& text, Number& number) {
     return true;
 }
 
-bool take_text(std::string_view& text, std::string_view start) {
-    if (!text.starts_with(start)) return false;
-    text.remove_prefix(start.size());
-    return true;
-}
-
 std::string text_of(const std::array<int, 3>& version) {
     return std::to_string(version[0]) + "." + std::to_string(version[1]) + "." + std::to_string(version[2]);
 }
 
-// Follows redirects, but never away from https. Empty when it worked.
-std::string download(const std::wstring& address, const Sink& sink) {
+std::wstring header(const Internet& request, DWORD which) {
+    std::wstring text(4096, L'\0');
+    DWORD size = DWORD(text.size() * sizeof(wchar_t));
+    if (!WinHttpQueryHeaders(request.get(), which, WINHTTP_HEADER_NAME_BY_INDEX, text.data(), &size, WINHTTP_NO_HEADER_INDEX)) return {};
+    text.resize(size / sizeof(wchar_t));
+    return text;
+}
+
+// With `leads_to`, only asks where the address leads. Otherwise it goes there, but never away from https, and takes the file.
+// Returns what went wrong.
+std::string get(const std::wstring& address, std::wstring* leads_to, const Sink& sink) {
     const std::string unreachable = "GitHub could not be reached";
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof parts;
     parts.dwHostNameLength = parts.dwUrlPathLength = DWORD(-1);
-    if (!WinHttpCrackUrl(address.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) return "The address of the releases is wrong";
+    if (!WinHttpCrackUrl(address.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) return "The address of the newest version is wrong";
     const Internet internet(WinHttpOpen(L"beam", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
     if (!internet) return unreachable;
     WinHttpSetTimeouts(internet.get(), 15000, 15000, 30000, 30000);
@@ -62,160 +61,109 @@ std::string download(const std::wstring& address, const Sink& sink) {
     if (!server) return unreachable;
     const Internet request(WinHttpOpenRequest(server.get(), L"GET", parts.lpszUrlPath, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                               WINHTTP_FLAG_SECURE));
-    if (!request || !WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) || !WinHttpReceiveResponse(request.get(), nullptr))
+    DWORD stay = WINHTTP_DISABLE_REDIRECTS;
+    if (!request || (leads_to && !WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &stay, sizeof stay)) ||
+        !WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) || !WinHttpReceiveResponse(request.get(), nullptr))
         return unreachable;
-    DWORD status = 0, size = sizeof status;
-    WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-    if (status != 200) return "GitHub answered with error " + std::to_string(status);
+    const std::string status = to_utf8(header(request, WINHTTP_QUERY_STATUS_CODE));
+    if (leads_to) *leads_to = header(request, WINHTTP_QUERY_LOCATION);
+    if (status != (leads_to ? "302" : "200")) return "GitHub answered with error " + status;
+    if (leads_to) return {};
+
+    // The whole file or nothing: a connection can end early.
+    uint64_t left = 0;
+    const std::string length = to_utf8(header(request, WINHTTP_QUERY_CONTENT_LENGTH));
+    std::string_view rest = length;
+    if (!take_number(rest, left) || !rest.empty() || left == 0 || left > kMaxSize) return "The download has no usable size";
     std::vector<char> buffer(65536);
     for (;;) {
         DWORD count = 0;
         if (!WinHttpReadData(request.get(), buffer.data(), DWORD(buffer.size()), &count)) return "The download was interrupted";
-        if (count == 0) return {};
-        if (!sink(buffer.data(), count)) return "The download could not be used";
+        if (count == 0) return left ? "The download was interrupted" : "";
+        if (count > left || !sink(buffer.data(), count)) return "The update could not be saved";
+        left -= count;
     }
 }
 
-std::string copy_from(const fs::path& path, const Sink& sink) {
-    File file = File::open_read(path);
-    if (!file) return "No update there";
-    std::vector<char> buffer(65536);
-    for (;;) {
-        const long long count = file.read(buffer.data(), buffer.size());
-        if (count < 0) return "The update cannot be read";
-        if (count == 0) return {};
-        if (!sink(buffer.data(), size_t(count))) return "The update could not be used";
-    }
-}
+fs::path with(const fs::path& program, const std::wstring& ending) { return program.native() + ending; }
 
-// With the tar.exe of Windows, which reads zip files.
-bool unpack(const fs::path& zip, const fs::path& folder) {
-    std::wstring system(MAX_PATH, L'\0');
-    system.resize(GetSystemDirectoryW(system.data(), MAX_PATH));
-    const std::wstring program = system + L"\\tar.exe";
-    std::wstring line = L"\"" + program + L"\" -xf \"" + zip.native() + L"\" -C \"" + folder.native() + L"\"";
-    for (const wchar_t* file : kFiles) line += std::wstring(L" ") + file;
-    STARTUPINFOW startup{};
-    startup.cb = sizeof startup;
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return false;
-    WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD result = 1;
-    GetExitCodeProcess(process.hProcess, &result);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return result == 0;
-}
+bool move(const fs::path& from, const fs::path& to) { return MoveFileExW(from.c_str(), to.c_str(), 0) != 0; }
 
-fs::path old_name(const fs::path& folder, const wchar_t* file, int number) { return folder / (std::wstring(file) + L".old" + std::to_wstring(number)); }
-
-// All files or none.
-bool put_in(const fs::path& from, const fs::path& folder) {
-    struct Moved {
-        fs::path now, before;  // before: where the old one is; empty when there was none
-    };
-    std::vector<Moved> moved;
-    const auto move = [](const fs::path& a, const fs::path& b) { return MoveFileExW(a.c_str(), b.c_str(), 0) != 0; };
-    const auto undo = [&] {
-        for (auto one = moved.rbegin(); one != moved.rend(); ++one) {
-            DeleteFileW(one->now.c_str());
-            if (!one->before.empty()) move(one->before, one->now);
-        }
+bool take_place(const fs::path& newer, const fs::path& program) {
+    for (int number = 1; number < 10; ++number) {
+        const fs::path old = with(program, L".old" + std::to_wstring(number));
+        if (!move(program, old)) continue;  // An older one can still run under this name.
+        if (move(newer, program)) return true;
+        move(old, program);
         return false;
-    };
-    for (const wchar_t* file : kFiles) {
-        Moved one{folder / file, {}};
-        std::error_code error;
-        if (fs::exists(one.now, error)) {
-            for (int number = 1; number < 10 && one.before.empty(); ++number)
-                if (const fs::path name = old_name(folder, file, number); move(one.now, name)) one.before = name;
-            if (one.before.empty()) return undo();
-        }
-        moved.push_back(one);
-        if (!move(from / file, one.now)) return undo();
     }
-    return true;
+    return false;
 }
 
 }  // namespace
 
 std::optional<std::array<int, 3>> version_of(std::string_view text) {
     std::array<int, 3> version{};
-    for (size_t i = 0; i < version.size(); ++i)
-        if ((i && !take_text(text, ".")) || !take_number(text, version[i])) return {};
+    for (size_t i = 0; i < version.size(); ++i) {
+        if (i && !text.starts_with('.')) return {};
+        if (i) text.remove_prefix(1);
+        if (!take_number(text, version[i])) return {};
+    }
     return text.empty() ? std::optional(version) : std::nullopt;
 }
 
-std::optional<Release> read_release(std::string_view text) {
-    while (text.ends_with('\n') || text.ends_with('\r')) text.remove_suffix(1);
-    if (!take_text(text, "beam ")) return {};
-    const size_t space = text.find(' ');
-    if (space == std::string_view::npos) return {};
-    const auto version = version_of(text.substr(0, space));
-    const auto sha256 = from_code(text.substr(space + 1));  // As long as a PC's code
-    return version && sha256 ? std::optional(Release{*version, *sha256}) : std::nullopt;
+std::optional<std::array<int, 3>> version_in(std::string_view address) {
+    constexpr std::string_view kEnd = "/beam.exe";
+    if (!address.ends_with(kEnd)) return {};
+    address.remove_suffix(kEnd.size());
+    const size_t start = address.rfind("/v");
+    return start == std::string_view::npos ? std::nullopt : version_of(address.substr(start + 2));
 }
 
-UpdateResult update(const fs::path& folder, const std::string& version, const fs::path& test_place) {
+UpdateResult update(const fs::path& program, const std::string& version, const fs::path& test_place) {
     const HANDLE turn = CreateMutexW(nullptr, FALSE, L"Local\\beam-update");
     WaitForSingleObject(turn, INFINITE);
     const std::unique_ptr<void, void (*)(void*)> release_turn(turn, [](void* handle) {
         ReleaseMutex(handle);
         CloseHandle(handle);
     });
-    const auto get = [&](const std::wstring& where, const std::wstring& file, const Sink& sink) {
-        return test_place.empty() ? download(kReleases + where + file, sink) : copy_from(test_place / file, sink);
-    };
     UpdateResult result{version, {}};
-    std::string text;
-    result.problem = get(L"/latest/download/", L"update.txt", [&](const char* data, size_t size) {
-        text.append(data, size);
-        return text.size() < 1000;
-    });
-    if (!result.problem.empty()) return result;
-    const std::optional<Release> release = read_release(text);
-    const auto now = version_of(version);
-    if (!release || !now) {
-        result.problem = "The newest release cannot be read";
-        return result;
-    }
-    if (release->version <= *now) return result;
-
-    // In beam's own folder: the last step is then only a rename.
-    const fs::path work = folder / L"beam-update";
+    std::wstring address;
     std::error_code error;
-    fs::remove_all(work, error);
-    if (!fs::create_directory(work, error)) {
-        result.problem = "beam may not write to its own folder";
+    if (test_place.empty()) {
+        result.problem = get(kNewest, &address, {});
+    } else {
+        const fs::directory_iterator first(test_place, error);
+        if (first != fs::directory_iterator()) address = first->path().generic_wstring() + L"/beam.exe";
+    }
+    if (!result.problem.empty()) return result;
+    const auto newest = version_in(to_utf8(address)), now = version_of(version);
+    if (!newest || !now) {
+        result.problem = "The newest version is not known";
         return result;
     }
-    const std::string newer = text_of(release->version);
-    const std::wstring name = L"beam-" + to_wide(newer) + L"-windows-x64.zip";
-    File file = File::open_write(work / name);
-    size_t taken = 0;
-    crypto_hash_sha256_state state;
-    crypto_hash_sha256_init(&state);
-    result.problem = get(L"/download/v" + to_wide(newer) + L"/", name, [&](const char* data, size_t size) {
-        taken += size;
-        crypto_hash_sha256_update(&state, reinterpret_cast<const uint8_t*>(data), size);
-        return taken <= kMaxZip && file && file.write(data, size);
-    });
-    file.close();
-    if (result.problem.empty()) {
-        std::array<uint8_t, 32> hash;
-        crypto_hash_sha256_final(&state, hash.data());
-        if (hash != release->sha256) result.problem = "The download was damaged";
-        else if (!unpack(work / name, work)) result.problem = "The update could not be unpacked";
-        else if (!put_in(work, folder)) result.problem = "beam could not replace its programs";
-        else result.version = newer;
+    if (*newest <= *now) return result;
+
+    const fs::path newer = with(program, L".new");
+    DeleteFileW(newer.c_str());
+    if (test_place.empty()) {
+        File file = File::open_write(newer);
+        if (!file) {
+            result.problem = "beam may not write to its own folder";
+            return result;
+        }
+        result.problem = get(address, nullptr, [&](const char* data, size_t size) { return file.write(data, size); });
+    } else if (!CopyFileW(address.c_str(), newer.c_str(), TRUE)) {
+        result.problem = "The update cannot be read";
     }
-    fs::remove_all(work, error);
+    if (result.problem.empty() && !take_place(newer, program)) result.problem = "beam could not replace its program";
+    if (result.problem.empty()) result.version = text_of(*newest);
+    else DeleteFileW(newer.c_str());
     return result;
 }
 
-void remove_old_programs(const fs::path& folder) {
-    for (const wchar_t* file : kFiles)
-        for (int number = 1; number < 10; ++number) DeleteFileW(old_name(folder, file, number).c_str());
+void remove_old_program(const fs::path& program) {
+    for (int number = 1; number < 10; ++number) DeleteFileW(with(program, L".old" + std::to_wstring(number)).c_str());
 }
 
 }  // namespace beam

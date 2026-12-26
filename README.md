@@ -13,7 +13,7 @@ No cloud. No account. No size limit. Open source.
 [![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-6e7681?style=for-the-badge)](#install)
 [![Released](https://img.shields.io/github/release-date/ThrowTop/beam?style=for-the-badge&label=released&color=6e7681)](../../releases/latest)
 
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-ff5c2e?style=for-the-badge&logo=windows&logoColor=white" height="44" alt="Download for Windows"></a>
+<a href="../../releases/latest/download/beam.exe"><img src="https://img.shields.io/badge/Download_for_Windows-ff5c2e?style=for-the-badge&logo=windows&logoColor=white" height="44" alt="Download for Windows"></a>
 
 <br><br>
 
@@ -56,7 +56,7 @@ You pair two PCs once, by comparing a number on both screens. Nobody else can se
 <td valign="top">
 
 ### Tiny
-Two programs, under 10 MB together. Native C++ and plain Win32, drawn without the graphics card. No Electron, no runtime.
+One file of 6 MB. Native C++ and plain Win32, drawn without the graphics card. No Electron, no runtime.
 
 </td>
 <td valign="top">
@@ -128,7 +128,7 @@ right-click menu as it was.
 <img src="screenshots/settings.png" width="560" alt="beam's settings">
 </div>
 
-Prefer a terminal? `beam.exe` uses the same pairings:
+Prefer a terminal? `beam.exe` is also a command:
 
 ```
 beam send laptop C:\photos     # to your own PC
@@ -162,22 +162,22 @@ Then `ssh laptop`, `scp` and `sftp` work as usual, as long as beam runs on the o
 
 ## Install
 
-1. Download `beam-<version>-windows-x64.zip` from the [latest release](../../releases/latest) and unpack it where it can stay.
-2. Start `beam-app.exe` on both PCs. No administrator rights needed.
+1. Download `beam.exe` from the [latest release](../../releases/latest) and put it where it can stay.
+2. Start it on both PCs. No administrator rights needed.
 3. Press **+** on one PC, pick the other, and check that both show the same number. Is the other PC on
    another network? Choose **Use a Code** and enter each PC's code on the other one.
 
 Files arrive in `Downloads\beam` until you choose another folder.
 
 To find beam by searching, turn on **In the Start menu** in its Settings. Windows' list of installed apps can then uninstall it:
-that ends beam and removes its entries. Its folder and your settings stay until you delete them.
+that ends beam and removes its entries. Its file and your settings stay until you delete them.
 
 beam keeps itself up to date: when it starts or you open its window, at most once a day, it looks here for a new release. A new
 version is used from beam's next start. Turn it off with **Update automatically** in its Settings.
 
 beam is not signed yet, so Windows may show "Windows protected your PC": **More info**, then **Run anyway**.
 
-Windows 10 or 11, x64.
+Windows 10 or 11, x64. Before Windows 11 24H2, a black window can flash up for a moment when beam starts.
 
 ## Good to know
 
@@ -196,13 +196,13 @@ Needs Windows, PowerShell 7, LLVM (Clang), the Windows SDK, CMake 4.3, Ninja and
 
 ```powershell
 ./dev.ps1 -Task deps   # once: gets the libraries
-./dev.ps1              # build/release/beam-app.exe and beam.exe
+./dev.ps1              # build/release/beam.exe
 ./dev.ps1 -Task test
 ./dev.ps1 -Task fuzz   # memory errors and broken messages
 ```
 
 ## License
 
-[MIT](LICENSE). The libraries keep their own licenses, which are in `LICENSES.txt` next to the app. The
+[MIT](LICENSE). The libraries keep their own licenses, which are in [licenses.txt](assets/licenses.txt) and in the program: `beam licenses`. The
 connections are made by [hyperdht-cpp](https://github.com/jjacke13/hyperdht-cpp) (LGPL-3.0) with
 [our changes](cmake/hyperdht-cpp.patch).

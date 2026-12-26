@@ -65,13 +65,10 @@ jobs:
         run: ./dev.ps1 -Task deps
       - name: Build and test
         run: ./dev.ps1 -Task test -SpeedMB 64
-      - name: Package
-        run: ./tools/package.ps1
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: beam-${{ steps.version.outputs.version }}
-          path: build/package/
+          path: build/release/beam.exe
 
       - name: Publish
         if: inputs.publish
@@ -80,7 +77,7 @@ jobs:
           NOTES: ${{ inputs.notes }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $text = "$env:NOTES`n`nDownload **beam-$env:VERSION-windows-x64.zip**. It is not signed yet, so Windows may ask: More info, then Run anyway."
+          $text = "$env:NOTES`n`nDownload **beam.exe** and start it. It is not signed yet, so Windows may ask: More info, then Run anyway."
           Set-Content "$env:RUNNER_TEMP\notes.md" $text.Trim()
-          gh release create "v$env:VERSION" "build/package/beam-$env:VERSION-windows-x64.zip" build/package/update.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "beam $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"
+          gh release create "v$env:VERSION" build/release/beam.exe --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "beam $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"
           if ($LASTEXITCODE) { throw 'The release could not be made.' }

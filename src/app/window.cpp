@@ -48,9 +48,9 @@ std::string percent_text(const ShareState::Receiver& receiver) {
 
 void Window::show() {
     if (window_) {
-        if (test_) return;
-        if (IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
-        SetForegroundWindow(window_);
+        if (IsIconic(window_)) ShowWindow(window_, test_ ? SW_SHOWNOACTIVATE : SW_RESTORE);
+        if (test_) SetWindowPos(window_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        else SetForegroundWindow(window_);
         return;
     }
     if (FAILED(OleInitialize(nullptr))) return;
@@ -118,6 +118,20 @@ void Window::show() {
     model_.refresh();
     ShowWindow(window_, test_ ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
     if (!test_) SetForegroundWindow(window_);
+}
+
+void Window::show_or_minimize() {
+    if (!window_ || IsIconic(window_)) return show();
+    // The click has already taken the front away from it, so what counts is whether it can be seen.
+    RECT place{};
+    GetWindowRect(window_, &place);
+    int seen = 0;
+    for (const auto& [x, y] : {std::pair{2, 2}, {1, 1}, {3, 1}, {1, 3}, {3, 3}}) {
+        const POINT at{place.left + (place.right - place.left) * x / 4, place.top + (place.bottom - place.top) * y / 4};
+        seen += GetAncestor(WindowFromPoint(at), GA_ROOT) == window_;
+    }
+    if (seen >= 3) ShowWindow(window_, SW_MINIMIZE);
+    else show();
 }
 
 const Window::Drop* Window::drop_at(POINT at) const {
