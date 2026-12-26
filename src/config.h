@@ -20,6 +20,27 @@ struct Peer {
     bool operator==(const Peer&) const = default;
 };
 
+// What a reader needs to join a shared folder: its key, the secret that opens its entrance, and its name.
+struct FolderCode {
+    Key key{};
+    std::array<uint8_t, 16> secret{};
+    std::string name;
+    bool operator==(const FolderCode&) const = default;
+};
+std::string to_text(const FolderCode& code);  // "<96 hexadecimal digits>/<name>"
+std::optional<FolderCode> folder_code(std::string_view text);
+Key reader_seed(const std::array<uint8_t, 16>& secret);  // All readers of a folder share this identity.
+Key reader_key(const std::array<uint8_t, 16>& secret);
+
+struct SharedFolder {
+    bool mine = false;  // Shared from here; otherwise this is a copy of another PC's folder.
+    bool on = true;
+    std::array<uint8_t, 16> number{};  // Mine: the keys come from it and this PC's identity. A new number makes a new code.
+    FolderCode code{};
+    std::filesystem::path path;
+    bool operator==(const SharedFolder&) const = default;
+};
+
 // A code is a public key as 64 hexadecimal digits.
 std::string to_code(const Key& key);
 std::optional<Key> from_code(std::string_view code);
@@ -40,6 +61,11 @@ public:
     bool send_to() const { return send_to_; }  // Entries in Explorer's Send to menu
     bool filey() const { return filey_; }      // Entries in Filey's menus
     const std::vector<Peer>& peers() const { return peers_; }
+
+    std::vector<SharedFolder> folders;
+    // The code, and the seed of its key, of a folder shared from here.
+    FolderCode code_for(const std::array<uint8_t, 16>& number, const std::filesystem::path& path) const;
+    Key folder_seed(const std::array<uint8_t, 16>& number) const;
 
     const Peer* find(std::string_view name) const;
     const Peer* find(const Key& key) const;

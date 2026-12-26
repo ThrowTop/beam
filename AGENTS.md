@@ -17,8 +17,9 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   license: after a commit there, make it again (`git diff --binary <commit in dev.ps1> main`).
   beam's node stays ephemeral (`ephemeral = 2`): otherwise it becomes a full member of the DHT after 20
   minutes and strangers' lookups wake it 70 times a second. Measure idle use after 25 minutes too.
-- `src/`: `node` (connections and the transfer protocol, on its own thread), `files` (disk and
-  names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
+- `src/`: `node` (connections and the transfer protocol, on its own thread), `folders` (shared folders: watching,
+  serving and copying), `folder_files` (their names, lists and moves on disk), `wire` (reading and writing messages),
+  `background` (work on a thread that ends right after), `files` (disk and names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
   transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
   (links for browsers, over WebRTC), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
   helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
@@ -42,7 +43,15 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   1.4 s apart: a goodbye between the two is lost. `discovery` handles both and its test checks them.
 - Nothing discovery finds is trusted: a PC is paired only after its owner compared the number, on
   each side separately. Only a PC in the discovery list can make the pairing question appear.
-- The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes.
+- The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes. Shared folders have their own at the
+  top of `src/folders.cpp`, with a version of their own.
+- Shared folders (owner): one PC owns a folder, everybody else has a read-only copy; no scanning, very simple. A reader can
+  only ask for "number n of your list", never for a path. Keep it so: no message from a reader carries a name or data.
+- What another PC sends is hostile until proven otherwise. Read it only with `Reader` (`wire.h`), take names only through
+  `name_key`, and open or move files only through `open_inside` and `put_in_place`. Sizes and counts have limits. No raw
+  owning pointers except for libuv's own handles, no pointer arithmetic, no view that outlives a callback. A change here
+  runs `dev.ps1 -Task fuzz` too (AddressSanitizer, a fuzzer, hostile PCs) and gets a test with a PC that misbehaves.
+- Never use libuv's thread pool (`uv_queue_work`, `uv_fs_*` with a callback): its threads never end and take 32 MB.
 - The other end of a link is the page in `C:\custom\code\site\throwtop.github.io` (throwtop.dev/beam),
   and its signalling a free Cloudflare Worker, `beam-signal`. Installed copies of beam outlive a page
   version: a change to their messages must keep working with the other side's old version. No relay

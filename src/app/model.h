@@ -37,6 +37,13 @@ struct LinkRow {
     bool operator==(const LinkRow&) const = default;
 };
 
+// A folder shared from here, or a copy of somebody else's.
+struct FolderRow {
+    SharedFolder folder;
+    FolderState state;
+    bool operator==(const FolderRow&) const = default;
+};
+
 struct Preferences {
     std::string name;
     std::filesystem::path folder;
@@ -59,6 +66,7 @@ public:
     std::vector<Peer> peers;
     std::vector<TransferRow> rows;  // Newest first
     std::vector<LinkRow> links;     // Newest first
+    std::vector<FolderRow> folders;
     bool reachable = false;
     std::string problem;
     std::vector<Peer> nearby;  // On this network and not paired
@@ -94,6 +102,13 @@ public:
     void send(const Key& peer, std::vector<std::string> paths);
     void share(std::vector<std::string> paths);  // Makes a link and copies it.
     void stop_sharing(uint64_t link);
+    // Both return what is wrong, or an empty string.
+    std::string share_folder(const std::filesystem::path& path);  // Copies the code.
+    std::string copy_folder(const std::string& code, const std::filesystem::path& into);
+    void switch_folder(const Key& id, bool on);
+    void sync_folder(const Key& id);
+    void renew_folder(const Key& id);   // A new code; the old one stops working.
+    void remove_folder(const Key& id);  // Its files stay.
     void handle(const shell::Request& request);
     void cancel(uint64_t transfer);
     void clear_finished();
@@ -108,6 +123,8 @@ private:
     void change(const std::function<void(Config&)>& edit);
     void preferences_changed();
     void announce();
+    void folders_changed();
+    std::string add_folder(SharedFolder folder);
     void peers_changed();
     void update_menus();
     void changed() { if (on_change) on_change(); }
@@ -130,6 +147,7 @@ private:
     std::map<Key, uint64_t> asking_;  // Transfers without files, until the other PC accepts one.
     std::vector<Key> declined_;       // Until beam restarts
     std::map<uint64_t, std::unique_ptr<Share>> shares_;  // By LinkRow::id
+    std::map<Key, FolderState> folder_states_;
     uint64_t last_link_ = 0;
     std::vector<uint64_t> cancelled_;
     bool test_ = false;

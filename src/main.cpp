@@ -4,6 +4,8 @@
 
 #include <shellapi.h>
 
+#include <sodium.h>
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstdio>
@@ -12,6 +14,7 @@
 
 #include "config.h"
 #include "discovery.h"
+#include "folder_files.h"
 #include "node.h"
 #include "web_link.h"
 
@@ -30,6 +33,8 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam receive                  receive from paired PCs until Ctrl+C
   beam send <name> <path>...    send files and folders
   beam link <path>...           a link that downloads them in any browser, until Ctrl+C
+  beam share <folder>           let others keep a read-only copy of a folder, until Ctrl+C
+  beam copy <code> <folder>     keep a copy of a shared folder there, until Ctrl+C
 
 Add --home <folder> first to use another settings folder.
 )";
@@ -171,6 +176,41 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     return finished.wait();
 }
 
+// A folder, while this runs. The app does it all day.
+int run_folder(const Config& config, FolderSpec spec) {
+    NodeOptions options;
+    options.seed = config.seed();
+    options.recycle = recycle;
+    options.on_folder = [last = std::string()](const FolderState& state) mutable {
+        using Status = FolderState::Status;
+        std::string text;
+        switch (state.status) {
+            case Status::Starting: text = "Starting."; break;
+            case Status::Waiting: text = state.problem.empty() ? "Waiting for the other PC." : state.problem + "."; break;
+            case Status::Copying: text = std::to_string(state.left) + " files to copy, " + size_text(double(state.left_size)) + "."; break;
+            case Status::Problem: text = "Problem: " + state.problem + "."; break;
+            case Status::Ready:
+                text = "Ready: " + std::to_string(state.files) + " files, " + size_text(double(state.size)) + ".";
+                if (state.failed) text += " Not copied: " + std::to_string(state.failed) + ".";
+                if (state.readers) text += " Connected: " + std::to_string(state.readers) + ".";
+                if (!state.problem.empty()) text += " " + state.problem + ".";
+        }
+        if (text == last) return;
+        last = text;
+        std::printf("%s\n", text.c_str());
+        std::fflush(stdout);
+    };
+    SetConsoleCtrlHandler([](DWORD) -> BOOL {
+        finished.set(0);
+        return TRUE;
+    }, TRUE);
+    std::string error;
+    const std::unique_ptr<Node> node = Node::start(std::move(options), error);
+    if (!node) return fail(error);
+    node->set_folders({std::move(spec)});
+    return finished.wait();
+}
+
 int run_link(std::vector<SourceFile> files) {
     std::string error;
     // Lines, not progress in place: several people can download at once.
@@ -281,6 +321,24 @@ int run(std::vector<std::wstring> args) {
         std::vector<SourceFile> files = collect({args.begin() + 1, args.end()}, errors);
         for (const std::string& text : errors) fail(text);
         return files.empty() ? fail("nothing to share") : run_link(std::move(files));
+    }
+    if (command == "share" && args.size() == 2) {
+        const std::filesystem::path path = std::filesystem::absolute(args[1]).lexically_normal();
+        std::error_code code;
+        if (!std::filesystem::is_directory(path, code)) return fail("that is not a folder");
+        // The same folder has the same code every time.
+        std::array<uint8_t, 16> number;
+        const std::string key = name_key(to_utf8(path.native()));
+        crypto_generichash(number.data(), number.size(), reinterpret_cast<const uint8_t*>(key.data()), key.size(), nullptr, 0);
+        const FolderCode folder = config->code_for(number, path);
+        std::printf("%s\n", to_text(folder).c_str());
+        std::fflush(stdout);
+        return run_folder(*config, {true, folder, config->folder_seed(number), path});
+    }
+    if (command == "copy" && args.size() == 3) {
+        const auto folder = folder_code(to_utf8(args[1]));
+        if (!folder) return fail("that is not the code of a shared folder");
+        return run_folder(*config, {false, *folder, {}, std::filesystem::absolute(args[2]).lexically_normal()});
     }
     if (command == "send" && args.size() >= 3) {
         const Peer* peer = config->find(to_utf8(args[1]));

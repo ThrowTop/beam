@@ -16,7 +16,7 @@ struct IDropTarget;
 
 namespace beam {
 
-enum class Page { Main, Add, Code, Settings };
+enum class Page { Main, Add, Code, Join, Settings };
 
 class Window {
 public:
@@ -66,6 +66,7 @@ private:
     void add_page();
     void compare_page();
     void code_page();
+    void join_page();
     void settings_page();
 
     float s(float value) const { return value * scale_; }
@@ -79,7 +80,10 @@ private:
     void drop_card(const std::string& id, wchar_t icon, const std::string& title, const std::string& hint, const std::string& over,
                    shell::Request::Kind kind, const Peer* peer);
     void link_row(const LinkRow& row);
+    void folder_section();
+    void folder_row(const FolderRow& row);
     void transfer_row(const TransferRow& row);
+    void draw_switch(Rect track, bool on);
     void toggle(const std::string& id, const std::string& title, const std::string& detail, bool on, std::function<void(bool)> set);
     void folder_row(const std::string& id, const std::string& title, const Peer* peer, const std::filesystem::path& folder);
     void field(HWND edit, Rect rect);
@@ -90,6 +94,7 @@ private:
 
     void leave_page();
     void add_by_code();
+    void join();
     std::string text_of(HWND edit) const;
 
     Model& model_;

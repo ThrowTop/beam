@@ -66,6 +66,14 @@ A different file with the same name arrives as `name (2)`. The same file is skip
 
 </td>
 </tr>
+<tr>
+<td colspan="2" valign="top">
+
+### Shared folders
+Share a folder and give its code to a friend, or use it on your own other PC. They get a copy that follows yours, and they cannot change your files.
+
+</td>
+</tr>
 </table>
 
 ## Runs all day, costs nothing
@@ -99,6 +107,18 @@ how far they are. The link works until you press Stop or quit beam.
 
 No Windows? [throwtop.dev/beam](https://throwtop.dev/beam) sends files from one browser to another in the same way.
 
+## Share a folder
+
+1. Under **Shared folders**, press **Share a folder**, then **Copy code**, and send the code to whoever should have it.
+2. They press **Join one**, paste the code and choose where the copy goes.
+
+What you add, change or delete follows within seconds while both PCs are on. Nothing comes back: your folder is only
+read. If somebody edits a file in their copy and yours changes later, their version is kept as `name (my copy)`. Files you
+delete go to their Recycle Bin.
+
+The switch next to a folder pauses it, and **Sync now** compares everything again. Everybody with the code can read the
+folder. **New code** makes the old one useless, for all of them at once.
+
 ## Your way
 
 Choose where files from each PC go, hide this PC from the local network, start with Windows, or keep the menus clean.
@@ -114,6 +134,8 @@ beam send laptop C:\photos     # to your own PC
 beam link C:\photos            # a download link for anyone, until Ctrl+C
 beam nearby                    # PCs with beam open on this network
 beam receive                   # receive without the app; not while the app runs
+beam share C:\photos           # a code for a read-only copy that follows the folder, until Ctrl+C
+beam copy <code> D:\photos     # keep such a copy, until Ctrl+C
 ```
 
 ## Install
@@ -148,6 +170,7 @@ Needs Windows, PowerShell 7, LLVM (Clang), the Windows SDK, CMake 4.3, Ninja and
 ./dev.ps1 -Task deps   # once: gets the libraries
 ./dev.ps1              # build/release/beam-app.exe and beam.exe
 ./dev.ps1 -Task test
+./dev.ps1 -Task fuzz   # memory errors and broken messages
 ```
 
 ## License

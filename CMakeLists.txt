@@ -8,6 +8,18 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # One self-contained executable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 
+# beam reads what other PCs send, so mistakes with memory must end the program instead of being usable: checked access in
+# the standard library, stack and call guards, for the libraries too.
+add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:_MSVC_STL_HARDENING=1>)
+add_compile_options(-fstack-protector-strong "SHELL:-Xclang -cfguard")
+add_link_options(-Wl,/GUARD:CF -Wl,/CETCOMPAT)
+option(BEAM_CHECKED "Find memory errors while running (AddressSanitizer): for the tests and the fuzzer" OFF)
+if(BEAM_CHECKED)
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer -gline-tables-only)
+    add_link_options(-fsanitize=address)
+    add_compile_definitions(_DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)  # As the fuzzer's own library.
+endif()
+
 # The libraries: `dev.ps1 -Task deps` gets them into deps. A folder repos two levels up works too.
 set(BEAM_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps")
 if(NOT EXISTS "${BEAM_DEPS_DIR}")
@@ -47,12 +59,12 @@ block()
 endblock()
 
 # Everything but the interface: the command line, the app and the tests use it.
-add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/node.cpp src/web_link.cpp src/transfers.cpp)
+add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/web_link.cpp src/transfers.cpp)
 target_compile_features(beam_core PUBLIC cxx_std_23)
 target_include_directories(beam_core PUBLIC src)
 target_compile_definitions(beam_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(beam_core PRIVATE -Wall -Wextra)
-target_link_libraries(beam_core PRIVATE hyperdht datachannel-static crypt32 dnsapi shell32 ole32 winhttp)
+target_link_libraries(beam_core PUBLIC hyperdht PRIVATE datachannel-static crypt32 dnsapi shell32 ole32 winhttp)
 target_include_directories(beam_core PRIVATE "${BEAM_DATACHANNEL_DIR}/deps/json/include")
 
 add_executable(beam src/main.cpp)
@@ -89,3 +101,11 @@ add_executable(beam-tests EXCLUDE_FROM_ALL tests/files_test.cpp src/app/menus.cp
 target_link_libraries(beam-tests PRIVATE beam_core shell32 ole32 user32 uuid)
 add_executable(beam-discovery-test EXCLUDE_FROM_ALL tests/discovery_test.cpp)
 target_link_libraries(beam-discovery-test PRIVATE beam_core hyperdht)
+add_executable(beam-folder-test EXCLUDE_FROM_ALL tests/folder_test.cpp)
+target_link_libraries(beam-folder-test PRIVATE beam_core)
+if(BEAM_CHECKED)
+    add_executable(beam-fuzz EXCLUDE_FROM_ALL tests/fuzz.cpp)
+    target_compile_options(beam-fuzz PRIVATE -fsanitize=fuzzer)
+    target_link_options(beam-fuzz PRIVATE -fsanitize=fuzzer)
+    target_link_libraries(beam-fuzz PRIVATE beam_core)
+endif()

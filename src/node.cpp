@@ -10,6 +10,10 @@
 #include <mutex>
 #include <thread>
 
+#include "background.h"
+#include "folders.h"
+#include "wire.h"
+
 namespace beam {
 
 namespace fs = std::filesystem;
@@ -39,60 +43,6 @@ constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libu
 constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
 constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
-
-class Writer {
-public:
-    explicit Writer(Type type) { bytes_.push_back(uint8_t(type)); }
-    Writer& u8(uint8_t value) { bytes_.push_back(value); return *this; }
-    Writer& u64(uint64_t value) {
-        for (int i = 0; i < 8; ++i) bytes_.push_back(uint8_t(value >> (8 * i)));
-        return *this;
-    }
-    Writer& bytes(const void* data, size_t size) {
-        const auto* begin = static_cast<const uint8_t*>(data);
-        bytes_.insert(bytes_.end(), begin, begin + size);
-        return *this;
-    }
-    Writer& text(std::string_view text) { return bytes(text.data(), text.size()); }
-    const std::vector<uint8_t>& data() const { return bytes_; }
-
-private:
-    std::vector<uint8_t> bytes_;
-};
-
-class Reader {
-public:
-    Reader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
-    uint8_t u8() { return take(1) ? data_[-1] : 0; }
-    uint64_t u64() {
-        uint64_t value = 0;
-        if (take(8))
-            for (int i = 0; i < 8; ++i) value |= uint64_t(data_[i - 8]) << (8 * i);
-        return value;
-    }
-    Hash hash() {
-        Hash value{};
-        if (take(value.size())) std::memcpy(value.data(), data_ - value.size(), value.size());
-        return value;
-    }
-    std::string text() {
-        std::string value(reinterpret_cast<const char*>(data_), size_);
-        take(size_);
-        return value;
-    }
-    bool complete() const { return ok_ && size_ == 0; }
-
-private:
-    bool take(size_t count) {
-        if (!ok_ || size_ < count) return ok_ = false;
-        data_ += count;
-        size_ -= count;
-        return true;
-    }
-    const uint8_t* data_;
-    size_t size_;
-    bool ok_ = true;
-};
 
 struct Retry;
 
@@ -135,15 +85,6 @@ struct Link : std::enable_shared_from_this<Link> {
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
 };
 
-struct HashWork {
-    uv_work_t request{};
-    std::shared_ptr<Link> link;
-    fs::path path;
-    uint64_t size = 0;
-    std::optional<Hash> hash;
-    std::function<void(std::optional<Hash>)> done;
-};
-
 const char* connect_error_text(int error) {
     switch (error) {
         case HYPERDHT_ERR_PEER_NOT_FOUND:
@@ -164,11 +105,14 @@ struct Node::Impl {
     hyperdht_t* dht = nullptr;
     std::vector<std::shared_ptr<Link>> links;
     std::vector<std::shared_ptr<Job>> jobs;
+    std::unique_ptr<Folders> folders;
     bool stopping = false;
 
-    std::mutex mutex;  // Guards the four below.
+    std::mutex mutex;  // Guards everything below.
     std::vector<std::shared_ptr<Job>> new_jobs;
     std::vector<uint64_t> cancelled;
+    std::optional<std::vector<FolderSpec>> new_folders;
+    std::vector<Key> to_sync;
     uint64_t last_id = 0;
     bool stop_requested = false;
 
@@ -205,9 +149,17 @@ struct Node::Impl {
         sodium_memzero(dht_options.seed, sizeof dht_options.seed);
         if (!dht) {
             error = "cannot start the network";
-        } else if (hyperdht_bind(dht, 0) != 0) {
+            return false;
+        }
+        if (hyperdht_bind(dht, 0) != 0) {
             error = "cannot open a UDP port";
-        } else if (options.receive) {
+            return false;
+        }
+        folders = std::make_unique<Folders>(&loop, dht, options.on_folder ? options.on_folder : [](const FolderState&) {}, options.recycle);
+        hyperdht_on_network_change(dht, [](void* self) {
+            if (const auto& folders = static_cast<Impl*>(self)->folders) folders->network_changed();
+        }, this);
+        if (options.receive) {
             hyperdht_keypair_t keypair;
             hyperdht_default_keypair(dht, &keypair);
             hyperdht_server_t* server = hyperdht_server_create(dht);
@@ -247,6 +199,7 @@ struct Node::Impl {
         for (const auto& link : links)
             if (link->stream) hyperdht_stream_close(link->stream);
         for (const auto& job : jobs) stop_retry(*job);
+        folders.reset();
         if (dht) hyperdht_destroy(dht, nullptr, nullptr);
         uv_close(reinterpret_cast<uv_handle_t*>(&wake), nullptr);
         const uint64_t deadline = uv_hrtime() + 3'000'000'000;
@@ -265,10 +218,14 @@ struct Node::Impl {
     void on_wake() {
         std::vector<std::shared_ptr<Job>> added;
         std::vector<uint64_t> removed;
+        std::optional<std::vector<FolderSpec>> wanted;
+        std::vector<Key> syncs;
         {
             std::lock_guard lock(mutex);
             added.swap(new_jobs);
             removed.swap(cancelled);
+            wanted.swap(new_folders);
+            syncs.swap(to_sync);
             stopping = stop_requested;
         }
         if (stopping) return;
@@ -277,6 +234,8 @@ struct Node::Impl {
             connect(job, {});
         }
         for (const uint64_t id : removed) cancel_job(id);
+        if (wanted) folders->set(std::move(*wanted));
+        for (const Key& id : syncs) folders->sync(id);
     }
 
     // Connections
@@ -401,22 +360,17 @@ struct Node::Impl {
 
     void hash_file(Link& link, fs::path path, uint64_t size, std::function<void(std::optional<Hash>)> done) {
         link.state = Link::State::Hashing;
-        auto* work = new HashWork{{}, link.shared_from_this(), std::move(path), size, {}, std::move(done)};
-        work->request.data = work;
-        uv_queue_work(&loop, &work->request, [](uv_work_t* request) {
-            auto* work = static_cast<HashWork*>(request->data);
-            work->hash = hash_prefix(work->path, work->size);
-        }, [](uv_work_t* request, int) {
-            const std::unique_ptr<HashWork> work(static_cast<HashWork*>(request->data));
-            if (work->link->stream && work->link->state == Link::State::Hashing) work->done(work->hash);
+        in_background(&loop, [path = std::move(path), size] { return hash_prefix(path, size); },
+                      [link = link.shared_from_this(), done = std::move(done)](std::optional<Hash> hash) {
+            if (link->stream && link->state == Link::State::Hashing) done(hash);
         });
     }
 
     void on_message(Link& link, const uint8_t* data, size_t size) {
         if (size == 0) return;  // Keep-alive
-        Reader reader(data + 1, size - 1);
+        Reader reader({data + 1, size - 1});
         const bool ok = link.job ? on_answer(link, Type(data[0]), reader)
-                                 : on_request(link, Type(data[0]), reader, data + 1, size - 1);
+                                 : on_request(link, Type(data[0]), reader);
         if (!ok && link.state != Link::State::Ending) fail_link(link, "unexpected message (is beam the same version on both PCs?)");
     }
 
@@ -555,7 +509,7 @@ struct Node::Impl {
 
     // Receiving
 
-    bool on_request(Link& link, Type type, Reader& reader, const uint8_t* bytes, size_t size) {
+    bool on_request(Link& link, Type type, Reader& reader) {
         switch (type) {
             case Type::Offer: {
                 if (link.state != Link::State::Idle) return false;
@@ -580,16 +534,18 @@ struct Node::Impl {
                 if (!link.file.truncate(offset)) refuse(link, last_error_text(GetLastError()));
                 return true;
             }
-            case Type::Data:
+            case Type::Data: {
+                const auto bytes = reader.rest();
                 if (link.state == Link::State::Idle) return true;  // The rest of a refused file.
-                if (link.state != Link::State::Moving || size > link.info.size - link.offset) return false;
-                if (!link.file.write(bytes, size)) {
+                if (link.state != Link::State::Moving || bytes.size() > link.info.size - link.offset) return false;
+                if (!link.file.write(bytes.data(), bytes.size())) {
                     refuse(link, last_error_text(GetLastError()));
                     return true;
                 }
-                link.offset += size;
+                link.offset += bytes.size();
                 emit(link, Event::Kind::FileProgress);
                 return true;
+            }
             case Type::End:
                 if (link.state == Link::State::Idle) return true;
                 if (link.state != Link::State::Moving || link.offset != link.info.size) return false;
@@ -716,6 +672,22 @@ void Node::cancel(uint64_t transfer) {
     {
         std::lock_guard lock(impl_->mutex);
         impl_->cancelled.push_back(transfer);
+    }
+    uv_async_send(&impl_->wake);
+}
+
+void Node::set_folders(std::vector<FolderSpec> folders) {
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->new_folders = std::move(folders);
+    }
+    uv_async_send(&impl_->wake);
+}
+
+void Node::sync_folder(const Key& id) {
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->to_sync.push_back(id);
     }
     uv_async_send(&impl_->wake);
 }

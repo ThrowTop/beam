@@ -12,7 +12,16 @@
                 "CMAKE_LINKER_TYPE": "LLD",
                 "CMAKE_RUNTIME_OUTPUT_DIRECTORY": "${sourceDir}/build/release"
             }
+        },
+        {
+            "name": "checked",
+            "inherits": "release",
+            "binaryDir": "${sourceDir}/build/checked/.work",
+            "cacheVariables": {
+                "BEAM_CHECKED": "ON",
+                "CMAKE_RUNTIME_OUTPUT_DIRECTORY": "${sourceDir}/build/checked"
+            }
         }
     ],
-    "buildPresets": [ { "name": "release", "configurePreset": "release" } ]
+    "buildPresets": [ { "name": "release", "configurePreset": "release" }, { "name": "checked", "configurePreset": "checked" } ]
 }

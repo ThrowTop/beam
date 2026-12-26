@@ -4,6 +4,7 @@
 // beam runs all day, so what loads Explorer's libraries (dialogs, shortcuts, opening folders) runs in
 // a second beam-app that ends right after: run_self().
 
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -17,6 +18,8 @@ struct Request {
         Send,    // peer: a PC's name
         Link,
         Folder,  // Where received files go. peer: the code of the PC it is for, or empty for the default
+        ShareFolder,
+        CopyFolder,  // peer: the code of the shared folder; the path: where its folder goes
     } kind = Kind::Show;
     std::string peer;
     std::vector<std::string> paths;  // UTF-8
@@ -37,6 +40,10 @@ std::wstring program();  // This program's path
 void run_self(const std::vector<std::string>& arguments);
 void do_open_folder(const std::string& path);  // Creates it when missing.
 std::vector<std::string> choose(bool folder, void* owner);  // Files or one folder; empty when cancelled. Needs COM.
+
+// Moves files to the Recycle Bin in another process, and waits for it. `list`: a file for their names, which must not exist.
+bool recycle_elsewhere(const std::vector<std::filesystem::path>& paths, const std::filesystem::path& list);
+void do_recycle(const std::string& list);
 
 void open_folder(const std::string& path);
 void show_in_folder(const std::string& path);

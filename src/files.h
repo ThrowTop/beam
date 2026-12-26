@@ -55,6 +55,7 @@ public:
     static File open_write(const std::filesystem::path& path);
 
     explicit operator bool() const { return handle_ != nullptr; }
+    void* handle() const { return handle_; }
     std::optional<FileInfo> info() const;
     bool seek(uint64_t offset);
     bool truncate(uint64_t size);  // Also moves to the end.

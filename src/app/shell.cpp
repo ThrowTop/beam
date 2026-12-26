@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "files.h"
+#include "folder_files.h"
 
 namespace beam::shell {
 
@@ -49,7 +50,7 @@ Request decode(const std::string& text) {
         at = end + 1;
     }
     Request request;
-    if (lines.size() < 2 || lines[0].size() != 1 || lines[0][0] < '0' || lines[0][0] > '3') return request;
+    if (lines.size() < 2 || lines[0].size() != 1 || lines[0][0] < '0' || lines[0][0] > '5') return request;
     request.kind = Request::Kind(lines[0][0] - '0');
     request.peer = std::move(lines[1]);
     request.paths.assign(std::make_move_iterator(lines.begin() + 2), std::make_move_iterator(lines.end()));
@@ -122,6 +123,31 @@ void stop_listening(const std::string& name) {
     leaving = true;
     const HANDLE pipe = CreateFileW(pipe_name(name).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);  // Wakes the thread.
     if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+}
+
+bool recycle_elsewhere(const std::vector<fs::path>& paths, const fs::path& list) {
+    std::string text;
+    for (const fs::path& path : paths) text += to_utf8(path.native()) + "\n";
+    if (!write_all(list, text)) return false;
+    std::wstring line = L"\"" + program() + L"\" --recycle \"" + list.native() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process{};
+    const bool started = CreateProcessW(program().c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process);
+    if (started) {
+        WaitForSingleObject(process.hProcess, INFINITE);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    DeleteFileW(list.c_str());
+    return started;
+}
+
+void do_recycle(const std::string& list) {
+    const std::string text = read_all(to_wide(list)).value_or("");
+    std::vector<fs::path> paths;
+    for (size_t at = 0, end; (end = text.find('\n', at)) != std::string::npos; at = end + 1) paths.emplace_back(to_wide(text.substr(at, end - at)));
+    recycle(paths);
 }
 
 void open_folder(const std::string& path) { run_self({"--open", path}); }

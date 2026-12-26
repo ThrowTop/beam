@@ -1,10 +1,14 @@
 #include "model.h"
 
+#include <sodium.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <thread>
 
+#include "folder_files.h"
 #include "menus.h"
 
 namespace beam {
@@ -54,11 +58,24 @@ bool Model::start(Config config, bool test, std::string& error) {
             notify(row);
         });
     };
+    options.on_folder = [this](const FolderState& state) {
+        shell::post([this, state] {
+            folder_states_[state.id] = state;
+            for (FolderRow& row : folders)
+                if (row.folder.code.key == state.id) row.state = state;
+            changed();
+        });
+    };
+    options.recycle = [home = config_->home()](const std::vector<std::filesystem::path>& paths) {
+        static std::atomic<int> last = 0;
+        return shell::recycle_elsewhere(paths, home / (L"recycle-" + std::to_wstring(++last) + L".txt"));
+    };
     node_ = Node::start(std::move(options), error);
     if (!node_) return false;
     at_sign_in_ = !test_ && shell::starts_at_sign_in();
     preferences_changed();
     announce();
+    folders_changed();
     peers_changed();
     return true;
 }
@@ -341,6 +358,84 @@ void Model::stop_sharing(uint64_t link) {
     changed();
 }
 
+void Model::folders_changed() {
+    std::vector<FolderSpec> on;
+    folders.clear();
+    for (const SharedFolder& one : config_->folders) {
+        const Key& id = one.code.key;
+        if (one.on) on.push_back({one.mine, one.code, one.mine ? config_->folder_seed(one.number) : Key{}, one.path});
+        else folder_states_.erase(id);
+        const auto state = folder_states_.find(id);
+        folders.push_back({one, state == folder_states_.end() ? FolderState{.id = id} : state->second});
+    }
+    node_->set_folders(std::move(on));
+    changed();
+}
+
+// Two that share files would send each other's changes round.
+std::string Model::add_folder(SharedFolder folder) {
+    config_->reload();
+    const auto key = [](const std::filesystem::path& path) { return name_key(to_utf8(long_path(path).native())) + "\\"; };
+    const std::string own = key(folder.path);
+    for (const SharedFolder& other : config_->folders) {
+        const std::string there = key(other.path);
+        if (own.starts_with(there) || there.starts_with(own))
+            return "It overlaps with the shared folder " + other.code.name + ".";
+        if (other.code.key == folder.code.key) return "You have this folder already, in " + to_utf8(other.path.native()) + ".";
+    }
+    config_->folders.push_back(std::move(folder));
+    if (!config_->save()) return "The settings could not be saved.";
+    folders_changed();
+    return {};
+}
+
+std::string Model::share_folder(const std::filesystem::path& path) {
+    if (!path.has_filename()) return "A whole drive cannot be shared. Choose a folder.";
+    SharedFolder folder{.mine = true, .path = path};
+    randombytes_buf(folder.number.data(), folder.number.size());
+    folder.code = config_->code_for(folder.number, path);
+    const std::string code = to_text(folder.code), wrong = add_folder(std::move(folder));
+    if (wrong.empty()) copy(code);
+    return wrong;
+}
+
+std::string Model::copy_folder(const std::string& code, const std::filesystem::path& into) {
+    const auto folder = folder_code(trimmed(code));
+    if (!folder) return "That is not the code of a shared folder.";
+    // A folder of its own, so its files never mix with others.
+    return add_folder({.code = *folder, .path = into / to_wide(folder->name)});
+}
+
+void Model::switch_folder(const Key& id, bool on) {
+    change([&](Config& config) {
+        for (SharedFolder& one : config.folders)
+            if (one.code.key == id) one.on = on;
+    });
+    folders_changed();
+}
+
+void Model::sync_folder(const Key& id) { node_->sync_folder(id); }
+
+void Model::renew_folder(const Key& id) {
+    std::string code;
+    change([&](Config& config) {
+        for (SharedFolder& one : config.folders) {
+            if (one.code.key != id || !one.mine) continue;
+            randombytes_buf(one.number.data(), one.number.size());
+            one.code = config.code_for(one.number, one.path);
+            code = to_text(one.code);
+        }
+    });
+    folders_changed();
+    if (!code.empty()) copy(code);
+}
+
+void Model::remove_folder(const Key& id) {
+    change([&](Config& config) { std::erase_if(config.folders, [&](const SharedFolder& one) { return one.code.key == id; }); });
+    folder_states_.erase(id);
+    folders_changed();
+}
+
 void Model::handle(const shell::Request& request) {
     using Kind = shell::Request::Kind;
     if (request.paths.empty()) return;
@@ -350,6 +445,10 @@ void Model::handle(const shell::Request& request) {
     } else if (request.kind == Kind::Folder) {
         if (request.peer.empty()) set_folder(to_wide(request.paths.front()));
         else if (const auto key = from_code(request.peer)) set_peer_folder(*key, to_wide(request.paths.front()));
+    } else if (request.kind == Kind::ShareFolder || request.kind == Kind::CopyFolder) {
+        const std::filesystem::path path = to_wide(request.paths.front());
+        problem = request.kind == Kind::ShareFolder ? share_folder(path) : copy_folder(request.peer, path);
+        changed();
     } else if (const Peer* peer = config_->find(request.peer)) {
         send(peer->key, request.paths);
     } else {

@@ -24,7 +24,7 @@ constexpr int kMinWidth = 420, kMinHeight = 320;
 constexpr int kNameField = 1;
 // Segoe Fluent Icons, and Segoe MDL2 Assets on Windows 10
 constexpr wchar_t kBack = 0xE72B, kFolder = 0xE8B7, kAdd = 0xE710, kSettings = 0xE713, kPc = 0xE7F8, kLink = 0xE71B, kDone = 0xE73E,
-                  kWarning = 0xE7BA, kIncoming = 0xE896, kOutgoing = 0xE898, kDown = 0xE70D;
+                  kWarning = 0xE7BA, kIncoming = 0xE896, kOutgoing = 0xE898, kDown = 0xE70D, kMore = 0xE712;
 
 std::string percent_text(const ShareState::Receiver& receiver) {
     using State = ShareState::Receiver::State;
@@ -95,7 +95,7 @@ void Window::show() {
     drops_ = accept_drops(window_, {
         .enter = [this] {
             dragging_ = true;
-            if (!model_.pairing && (page_ == Page::Settings || page_ == Page::Add)) go(Page::Main);
+            if (!model_.pairing && (page_ == Page::Settings || page_ == Page::Add || page_ == Page::Join)) go(Page::Main);
             RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);  // The cards are known once drawn.
         },
         .over = [this](POINT at) {
@@ -151,6 +151,9 @@ void Window::go(Page page) {
     if (page == Page::Code) {
         code_ = edit(0, "", 200);
         name_ = edit(kNameField, "", 63);
+        SetFocus(code_);
+    } else if (page == Page::Join) {
+        code_ = edit(0, "", 400);
         SetFocus(code_);
     } else if (page == Page::Settings) {
         model_.refresh();
@@ -269,7 +272,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 else if (page_ == Page::Settings && LOWORD(wparam) == kNameField)
                     field_problem_ = model_.set_name(text_of(name_)) ? "" : "Too long, or has a sign like / or ?";
                 InvalidateRect(window_, nullptr, FALSE);
-            } else if (HIWORD(wparam) == EN_CHANGE && page_ == Page::Code) {
+            } else if (HIWORD(wparam) == EN_CHANGE && (page_ == Page::Code || page_ == Page::Join)) {
                 InvalidateRect(window_, nullptr, FALSE);
             }
             return 0;
@@ -363,6 +366,7 @@ bool Window::take(const MSG& message) {
             return true;
         case VK_RETURN:
             if (page_ == Page::Code && message.hwnd != window_) add_by_code();
+            else if (page_ == Page::Join && message.hwnd != window_) join();
             else if (message.hwnd != window_) SetFocus(window_);
             else activate(focus_);
             return true;
@@ -461,6 +465,7 @@ void Window::paint(HDC target) {
         if (asking) compare_page();
         else if (page_ == Page::Add) add_page();
         else if (page_ == Page::Code) code_page();
+        else if (page_ == Page::Join) join_page();
         else if (page_ == Page::Settings) settings_page();
         else main_page();
         canvas_ = nullptr;
@@ -602,6 +607,7 @@ void Window::main_page() {
         y_ += s(34);
         for (const LinkRow& row : model_.links) link_row(row);
     }
+    folder_section();
     if (!model_.rows.empty()) {
         section(L"Transfers");
         button(right_, y_, "clear", "Clear", [this] { model_.clear_finished(); });
@@ -697,6 +703,94 @@ void Window::link_row(const LinkRow& row) {
     y_ += s(12);
 }
 
+namespace {
+
+std::string files_text(uint64_t files, uint64_t size) {
+    return (files == 1 ? std::string("1 file") : std::to_string(files) + " files") + ", " + size_text(double(size));
+}
+
+std::string folder_text(const FolderRow& row) {
+    using Status = FolderState::Status;
+    const FolderState& state = row.state;
+    if (!row.folder.on) return "Off";
+    switch (state.status) {
+        case Status::Starting: return row.folder.mine ? "Looking at the files..." : "Connecting...";
+        case Status::Waiting: return state.problem.empty() ? "The other PC is off, or does not share it now" : state.problem + ". Update both.";
+        case Status::Copying: return files_text(state.left, state.left_size) + " left";
+        case Status::Problem: return state.problem;
+        case Status::Ready: break;
+    }
+    std::string text = files_text(state.files, state.size);
+    if (row.folder.mine) text += state.readers == 0 ? ". Nobody is connected" : state.readers == 1 ? ". 1 PC is connected" : ". " + std::to_string(state.readers) + " PCs are connected";
+    else if (state.failed) text = std::to_string(state.failed) + " of " + files_text(state.files, state.size) + " not copied. If they are open, close them and use Sync.";
+    else text = "Up to date. " + text;
+    return state.problem.empty() ? text : text + ". " + state.problem;
+}
+
+}  // namespace
+
+void Window::folder_section() {
+    y_ += s(12);
+    canvas_->text({left_ + s(2), y_, s(200), s(32)}, L"Shared folders", fonts_.strong, kPaper);
+    const float x = button(right_, y_, "share folder", "Share a folder", [this] { model_.choose(shell::Request::Kind::ShareFolder, "", true, window_); });
+    button(x - s(8), y_, "join folder", "Join one", [this] { go(Page::Join); });
+    y_ += s(40);
+    if (model_.folders.empty()) paragraph("Others get a copy that follows yours. They cannot change your files.", fonts_.caption, kMuted);
+    for (const FolderRow& row : model_.folders) folder_row(row);
+}
+
+void Window::folder_row(const FolderRow& row) {
+    const SharedFolder& folder = row.folder;
+    const Key key = folder.code.key;
+    const std::string id = "shared " + to_code(key), path = to_utf8(folder.path.native());
+    const bool removing = confirming_ == id + " remove", renewing = confirming_ == id + " renew";
+    const float top = y_;
+    canvas_->text({left_ + s(8), y_, s(44), s(40)}, std::wstring(1, kFolder), fonts_.icon, folder.on ? kPaper : kMuted, DT_CENTER);
+    float x = right_;
+    if (removing || renewing) {
+        x = button(x, y_ + s(4), id + " keep", removing ? "Keep" : "Cancel", [this] { confirming_.clear(); });
+        x = button(x - s(8), y_ + s(4), id + " yes", removing ? "Remove" : "New code", [this, key, id, removing] {
+            confirming_.clear();
+            if (removing) return model_.remove_folder(key);
+            model_.renew_folder(key);
+        }, Look::Danger);
+    } else {
+        const Rect track{right_ - s(40), y_ + s(11), s(40), s(20)};
+        draw_switch(track, folder.on);
+        focus_ring(id + " switch", track);
+        hits_.push_back({track, id + " switch", [this, key, on = folder.on] { model_.switch_folder(key, !on); }, {}});
+        const Rect more{track.x - s(8 + 36), y_ + s(3), s(36), s(36)};
+        const auto items = [this, key, id, path, mine = folder.mine, on = folder.on] {
+            std::vector<MenuItem> list = {{L"Open the folder", [path] { shell::open_folder(path); }}};
+            if (on) list.push_back({L"Sync now", [this, key] { model_.sync_folder(key); }});
+            list.push_back({});
+            const auto ask = [this](const std::string& what) {
+                confirming_ = what;
+                refresh();
+            };
+            if (mine) list.push_back({L"New code…", [ask, id] { ask(id + " renew"); }});
+            list.push_back({mine ? L"Stop sharing…" : L"Remove…", [ask, id] { ask(id + " remove"); }});
+            return list;
+        };
+        x = icon_button(more.right(), more.y, id + " more", kMore, [this, more, items] { menu_at(more, items()); });
+        if (folder.mine)
+            x = button(x - s(4), y_ + s(4), id + " copy", copied_ == id ? "Copied" : "Copy code", [this, id, code = to_text(folder.code)] {
+                model_.copy(code);
+                copied_ = id;
+            });
+        hits_.push_back({{left_, y_, right_ - left_, s(44)}, id, {}, [this, items](POINT at) { show_menu(window_, at, items()); }});
+    }
+    const float text = left_ + s(58), width = x - s(12) - text;
+    canvas_->text({text, y_, width, s(20)}, to_wide(folder.code.name + (folder.mine ? "" : " (copy)")), fonts_.body, folder.on ? kPaper : kMuted);
+    y_ += s(21);
+    const std::string state = removing   ? (folder.mine ? "Stop sharing? Copies others have stay with them." : "Stop following it? The files stay here.")
+                              : renewing ? "The old code stops working for everybody."
+                                         : folder_text(row);
+    const bool wrong = folder.on && (row.state.status == FolderState::Status::Problem || row.state.failed);
+    y_ += std::max(s(18), canvas_->text({text, y_, width, s(200)}, to_wide(state), fonts_.caption, wrong ? kSignal : kMuted, DT_LEFT, true));
+    y_ = std::max(y_, top + s(42)) + s(12);
+}
+
 void Window::transfer_row(const TransferRow& row) {
     using Status = TransferRow::Status;
     const std::string id = "transfer " + std::to_string(row.id);
@@ -754,6 +848,32 @@ void Window::compare_page() {
     y_ += s(32 + kGap);
 }
 
+void Window::join_page() {
+    heading("Join a shared folder", true);
+    paragraph("You get a copy that follows the owner's folder. Files you change here are kept under another name when the owner's version changes.",
+              fonts_.body, kMuted, 16);
+    paragraph("Its code, from the owner", fonts_.strong, kPaper, 6);
+    field(code_, {left_, y_, right_ - left_, s(34)});
+    y_ += s(34 + 14);
+    if (!field_problem_.empty()) paragraph(field_problem_, fonts_.body, kSignal);
+    paragraph("Only join folders of people you trust: they decide which files arrive here.", fonts_.caption, kMuted, 16);
+    button(right_, y_, "join", "Choose where…", [this] { join(); }, Look::Primary, GetWindowTextLengthW(code_) > 0);
+    y_ += s(32 + kGap);
+}
+
+// The folder that is chosen next comes back as a request.
+void Window::join() {
+    std::string code = text_of(code_);
+    code.erase(0, code.find_first_not_of(" \t\r\n"));
+    code.erase(code.find_last_not_of(" \t\r\n") + 1);
+    if (!folder_code(code)) {
+        field_problem_ = "That is not the code of a shared folder.";
+        return refresh();
+    }
+    go(Page::Main);
+    model_.choose(shell::Request::Kind::CopyFolder, code, true, window_);
+}
+
 void Window::field(HWND edit, Rect rect) {
     canvas_->fill(rect, kField);
     canvas_->outline(rect, GetFocus() == edit ? kSignal : kLine, s(1));
@@ -795,14 +915,18 @@ void Window::add_by_code() {
 
 // Settings
 
-void Window::toggle(const std::string& id, const std::string& title, const std::string& detail, bool on, std::function<void(bool)> set) {
-    const Rect card{left_, y_, right_ - left_, s(detail.empty() ? 48 : 60)};
-    panel(id, card);
-    const Rect track{card.right() - s(16 + 40), card.y + (card.h - s(20)) / 2, s(40), s(20)};
+void Window::draw_switch(Rect track, bool on) {
     if (on) canvas_->fill(track, kSignal);
     else canvas_->outline(track, kLineStrong, s(1));
     const float knob = s(12), inside = s(4);
     canvas_->fill({on ? track.right() - inside - knob : track.x + inside, track.y + inside, knob, knob}, on ? kInk : kMuted);
+}
+
+void Window::toggle(const std::string& id, const std::string& title, const std::string& detail, bool on, std::function<void(bool)> set) {
+    const Rect card{left_, y_, right_ - left_, s(detail.empty() ? 48 : 60)};
+    panel(id, card);
+    const Rect track{card.right() - s(16 + 40), card.y + (card.h - s(20)) / 2, s(40), s(20)};
+    draw_switch(track, on);
     const float width = track.x - card.x - s(32);
     if (detail.empty()) {
         canvas_->text({card.x + s(16), card.y, width, card.h}, to_wide(title), fonts_.body, kPaper);

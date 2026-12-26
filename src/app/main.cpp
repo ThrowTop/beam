@@ -3,7 +3,7 @@
 //   beam-app [--home <folder>] [--background] [--send <name> <path>... | --link <path>...]
 //
 // It also starts itself for work that loads Explorer's libraries, which must not stay in memory:
-// --menus, --open <folder> and --choose.
+// --menus, --open <folder>, --recycle <list> and --choose.
 
 #include <windows.h>
 
@@ -60,6 +60,9 @@ int main() {
         } else if (arguments[i] == "--send" && i + 1 < arguments.size()) {
             request = {Request::Kind::Send, arguments[i + 1], rest(i + 2)};
             break;
+        } else if (arguments[i] == "--recycle" && i + 1 < arguments.size()) {
+            shell::do_recycle(arguments[i + 1]);
+            return 0;
         } else if (arguments[i] == "--menus" || arguments[i] == "--open") {
             if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
             if (arguments[i] == "--menus") write_menus(home, test);

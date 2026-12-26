@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 
 #include "discovery.h"
 #include "files.h"
@@ -75,6 +76,66 @@ std::optional<Key> from_code(std::string_view code) {
     return key;
 }
 
+namespace {
+
+template <size_t N>
+std::array<uint8_t, N> derive(std::string_view purpose, std::span<const uint8_t> from, std::span<const uint8_t> key = {}) {
+    std::array<uint8_t, N> result;
+    crypto_generichash_state state;
+    crypto_generichash_init(&state, key.empty() ? nullptr : key.data(), key.size(), N);
+    crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(purpose.data()), purpose.size());
+    crypto_generichash_update(&state, from.data(), from.size());
+    crypto_generichash_final(&state, result.data(), N);
+    return result;
+}
+
+Key public_key_of(const Key& seed) {
+    hyperdht_keypair_t keypair;
+    hyperdht_keypair_from_seed(&keypair, seed.data());
+    Key key;
+    std::memcpy(key.data(), keypair.public_key, key.size());
+    hyperdht_keypair_zero(&keypair);
+    return key;
+}
+
+// 16 bytes as 32 hexadecimal digits, through the functions for keys.
+std::string half_code(const std::array<uint8_t, 16>& bytes) {
+    Key key{};
+    std::ranges::copy(bytes, key.begin());
+    return to_code(key).substr(0, 32);
+}
+std::optional<std::array<uint8_t, 16>> from_half_code(std::string_view text) {
+    if (text.size() != 32) return std::nullopt;
+    const auto key = from_code(std::string(text) + std::string(32, '0'));
+    if (!key) return std::nullopt;
+    std::array<uint8_t, 16> bytes;
+    std::copy_n(key->begin(), bytes.size(), bytes.begin());
+    return bytes;
+}
+
+}  // namespace
+
+std::string to_text(const FolderCode& code) { return to_code(code.key) + half_code(code.secret) + "/" + code.name; }
+
+std::optional<FolderCode> folder_code(std::string_view text) {
+    if (text.size() < 98 || text[96] != '/') return std::nullopt;
+    const auto key = from_code(text.substr(0, 64));
+    const auto secret = from_half_code(text.substr(64, 32));
+    const auto name = safe_relative_path(text.substr(97));  // It becomes a folder.
+    if (!key || !secret || !name || name->has_parent_path()) return std::nullopt;
+    return FolderCode{*key, *secret, std::string(text.substr(97))};
+}
+
+Key reader_seed(const std::array<uint8_t, 16>& secret) { return derive<32>("beam folder reader", secret); }
+Key reader_key(const std::array<uint8_t, 16>& secret) { return public_key_of(reader_seed(secret)); }
+
+Key Config::folder_seed(const std::array<uint8_t, 16>& number) const { return derive<32>("beam folder key", number, seed_); }
+
+FolderCode Config::code_for(const std::array<uint8_t, 16>& number, const fs::path& path) const {
+    const std::string name = to_utf8((path.has_filename() ? path : path.parent_path()).filename().native());
+    return {public_key_of(folder_seed(number)), derive<16>("beam folder secret", number, seed_), name.empty() ? "Folder" : name};
+}
+
 fs::path default_home() { return known_folder(FOLDERID_RoamingAppData) / L"beam"; }
 fs::path default_folder() { return known_folder(FOLDERID_Downloads) / L"beam"; }
 
@@ -104,10 +165,7 @@ std::optional<Config> Config::open(fs::path home, std::string& error) {
             return std::nullopt;
         }
     }
-    hyperdht_keypair_t keypair;
-    hyperdht_keypair_from_seed(&keypair, config.seed_.data());
-    std::memcpy(config.public_key_.data(), keypair.public_key, config.public_key_.size());
-    hyperdht_keypair_zero(&keypair);
+    config.public_key_ = public_key_of(config.seed_);
 
     config.reload();
     return config;
@@ -116,12 +174,14 @@ std::optional<Config> Config::open(fs::path home, std::string& error) {
 // Lines of "folder <path>", "name <name>", "hidden", "silent", "no-send-to", "filey",
 // "peer <code> <name>" and, after its peer,
 // "peer-folder <code> <path>".
+// Shared folders: "share <on|off> <number> <path>", and copies: "copy <on|off> <code>|<path>".
 void Config::reload() {
     folder_ = default_folder();
     name_.clear();
     visible_ = notify_ = send_to_ = true;
     filey_ = false;
     peers_.clear();
+    folders.clear();
     const std::string text = read_all(home_ / L"config.txt").value_or("");
     std::string_view rest = text;
     while (!rest.empty()) {
@@ -135,6 +195,19 @@ void Config::reload() {
             if (const auto key = from_code(line.substr(5, 64))) peers_.push_back({*key, std::string(line.substr(70))});
         } else if (line.starts_with("peer-folder ") && line.size() > 77 && line[76] == ' ') {
             if (const auto key = from_code(line.substr(12, 64))) set_folder_for(*key, to_wide(line.substr(77)));
+        } else if (line.starts_with("share on ") || line.starts_with("share off ")) {
+            const bool on = line[7] == 'n';
+            line.remove_prefix(on ? 9 : 10);
+            const auto number = from_half_code(line.substr(0, 32));
+            fs::path path = line.size() > 33 ? to_wide(line.substr(33)) : L"";
+            if (number && !path.empty()) folders.push_back({true, on, *number, code_for(*number, path), path});
+        } else if (line.starts_with("copy on ") || line.starts_with("copy off ")) {
+            const bool on = line[6] == 'n';
+            line.remove_prefix(on ? 8 : 9);
+            const size_t bar = line.find('|');
+            const auto code = folder_code(line.substr(0, bar));
+            fs::path path = bar == std::string_view::npos ? L"" : to_wide(line.substr(bar + 1));
+            if (code && !path.empty()) folders.push_back({false, on, {}, *code, path});
         } else if (line.starts_with("name ")) {
             set_name(std::string(line.substr(5)));
         } else if (line == "hidden") {
@@ -159,6 +232,10 @@ bool Config::save() const {
     for (const Peer& peer : peers_) {
         text += "peer " + to_code(peer.key) + " " + peer.name + "\n";
         if (!peer.folder.empty()) text += "peer-folder " + to_code(peer.key) + " " + to_utf8(peer.folder.native()) + "\n";
+    }
+    for (const SharedFolder& one : folders) {
+        const std::string on = one.on ? " on " : " off ", path = to_utf8(one.path.native());
+        text += one.mine ? "share" + on + half_code(one.number) + " " + path + "\n" : "copy" + on + to_text(one.code) + "|" + path + "\n";
     }
     return write_all(home_ / L"config.txt", text);
 }

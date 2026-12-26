@@ -132,6 +132,19 @@ index 283d59b..7addad3 100644
  ## Windows (MSVC)
  
  Use Visual Studio's x64 developer environment, CMake, Ninja, Git and vcpkg.
+diff --git a/docs/C-API.md b/docs/C-API.md
+index 56e74e8..de3f4fd 100644
+--- a/docs/C-API.md
++++ b/docs/C-API.md
+@@ -19,7 +19,7 @@ The header is the authoritative reference. This page covers the patterns and con
+ |------|-----------|----------|
+ | `hyperdht_t` | `hyperdht_create()` | `hyperdht_destroy()` + `uv_run()` + `hyperdht_free()` |
+ | `hyperdht_server_t` | `hyperdht_server_create()` | Owned by `hyperdht_t`, closed via `hyperdht_server_close()` |
+-| `hyperdht_stream_t` | `hyperdht_stream_open()` | `hyperdht_stream_close()` |
++| `hyperdht_stream_t` | `hyperdht_stream_open()` | `hyperdht_stream_close()`, or `hyperdht_stream_destroy()` at once |
+ | `hyperdht_query_t` | `*_ex()` variants | `hyperdht_query_free()` |
+ | `hyperdht_firewall_done_t` | Passed to async firewall cb | `hyperdht_firewall_done()` |
+ 
 diff --git a/include/hyperdht/announcer.hpp b/include/hyperdht/announcer.hpp
 index 9175a09..f47d3d6 100644
 --- a/include/hyperdht/announcer.hpp
@@ -174,7 +187,7 @@ index 748b500..ef5ff07 100644
      // --- Mutable / Immutable storage (JS: dht.{immutable,mutable}{Put,Get}) ---
  
 diff --git a/include/hyperdht/hyperdht.h b/include/hyperdht/hyperdht.h
-index b6447fe..c599e00 100644
+index b6447fe..8bcc425 100644
 --- a/include/hyperdht/hyperdht.h
 +++ b/include/hyperdht/hyperdht.h
 @@ -107,7 +107,8 @@ typedef struct {
@@ -187,6 +200,22 @@ index b6447fe..c599e00 100644
  
      /**
       * §2: auto-bootstrap against the 3 canonical public HyperDHT nodes
+@@ -652,6 +653,15 @@ HYPERDHT_API void hyperdht_stream_resume(hyperdht_stream_t* stream);
+  */
+ HYPERDHT_API void hyperdht_stream_close(hyperdht_stream_t* stream);
+ 
++/**
++ * Close the stream at once, without waiting for the other side, for a peer
++ * that breaks the rules: `hyperdht_stream_close` lasts until the peer ends its
++ * half too, so a hostile one can keep the stream forever. Data not sent yet is
++ * lost. on_close can fire before this returns; the handle is then gone. Safe
++ * inside on_open and on_data.
++ */
++HYPERDHT_API void hyperdht_stream_destroy(hyperdht_stream_t* stream);
++
+ /**
+  * Check if the stream has completed the header exchange and is ready.
+  */
 diff --git a/include/hyperdht/messages.hpp b/include/hyperdht/messages.hpp
 index 0d29b28..b9268db 100644
 --- a/include/hyperdht/messages.hpp
@@ -202,11 +231,73 @@ index 0d29b28..b9268db 100644
  };
  
  // ---------------------------------------------------------------------------
+diff --git a/include/hyperdht/probe_echo.hpp b/include/hyperdht/probe_echo.hpp
+new file mode 100644
+index 0000000..0b93782
+--- /dev/null
++++ b/include/hyperdht/probe_echo.hpp
+@@ -0,0 +1,48 @@
++#pragma once
++
++// How often a holepunch probe is answered.
++//
++// Beyond JS. A listening server answers every 1-byte probe with one. When both
++// peers listen, an answer is itself answered, forever, and once per server in
++// the process: one packet, which anybody can send with a forged source
++// address, grew into a storm that kept both at full load. A punch needs a few
++// answers per address; with a limit any such exchange dies out.
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <map>
++#include <utility>
++
++#include "hyperdht/compact.hpp"
++
++namespace hyperdht {
++
++class ProbeEchoLimit {
++public:
++    static constexpr uint64_t BURST = 32;
++    static constexpr uint64_t REFILL_MS = 1000;  // One more answer
++    static constexpr size_t MAX_ADDRESSES = 1024;
++
++    bool allow(const compact::Ipv4Address& to, uint64_t now_ms) {
++        // Forged addresses must not take memory, nor keep real peers out.
++        if (budgets_.size() >= MAX_ADDRESSES) budgets_.clear();
++        auto [it, added] = budgets_.try_emplace({to.host, to.port}, Budget{BURST, now_ms});
++        Budget& budget = it->second;
++        const uint64_t earned = (now_ms - budget.since) / REFILL_MS;
++        budget.left = std::min(BURST, budget.left + earned);
++        budget.since += earned * REFILL_MS;
++        if (budget.left == 0) return false;
++        --budget.left;
++        return true;
++    }
++
++private:
++    struct Budget {
++        uint64_t left;
++        uint64_t since;
++    };
++    std::map<std::pair<std::array<uint8_t, 4>, uint16_t>, Budget> budgets_;
++};
++
++}  // namespace hyperdht
 diff --git a/include/hyperdht/rpc.hpp b/include/hyperdht/rpc.hpp
-index 2d42e24..1ddbe37 100644
+index 2d42e24..3bd67b1 100644
 --- a/include/hyperdht/rpc.hpp
 +++ b/include/hyperdht/rpc.hpp
-@@ -124,6 +124,7 @@ struct InflightRequest {
+@@ -21,6 +21,7 @@
+ #include "hyperdht/health.hpp"
+ #include "hyperdht/messages.hpp"
+ #include "hyperdht/nat_sampler.hpp"
++#include "hyperdht/probe_echo.hpp"
+ #include "hyperdht/routing_table.hpp"
+ #include "hyperdht/tokens.hpp"
+ 
+@@ -124,6 +125,7 @@ struct InflightRequest {
      compact::Ipv4Address to;      // Destination for retry
      uv_timer_t timer;             // Per-request timeout timer
      bool destroyed = false;
@@ -214,6 +305,25 @@ index 2d42e24..1ddbe37 100644
      // Congestion-queued: lives in BOTH inflight_ (for cancellation lookup) and
      // pending_ (the drain queue), mirroring JS io.js:337 where createRequest
      // pushes every request into io.inflight immediately. Cleared by
+@@ -260,6 +262,10 @@ public:
+     // Send a 1-byte [0x00] UDP probe to the given address
+     void send_probe(const compact::Ipv4Address& to);
+ 
++    // Answer a probe, unless this address got too many answers already
++    // (see probe_echo.hpp).
++    void echo_probe(const compact::Ipv4Address& to);
++
+     // Send a 1-byte [0x00] probe with custom TTL (JS: openSession uses TTL=5)
+     void send_probe_ttl(const compact::Ipv4Address& to, int ttl);
+ 
+@@ -571,6 +577,7 @@ private:
+     OnRequestCallback on_request_;
+     std::unordered_map<uint32_t, OnProbeCallback> probe_listeners_;
+     uint32_t next_probe_id_ = 1;
++    ProbeEchoLimit probe_echoes_;
+     uint32_t legacy_probe_id_ = 0;
+     OnRefreshCallback on_refresh_;
+     OnStateCallback on_persistent_;
 diff --git a/include/hyperdht/server.hpp b/include/hyperdht/server.hpp
 index 57c6acd..5540420 100644
 --- a/include/hyperdht/server.hpp
@@ -525,6 +635,22 @@ index 46dd438..a0deb56 100644
          }
  
          // Bootstrap precedence: explicit `nodes[]` wins; otherwise
+diff --git a/src/ffi_stream.cpp b/src/ffi_stream.cpp
+index 66b707e..d4d8c66 100644
+--- a/src/ffi_stream.cpp
++++ b/src/ffi_stream.cpp
+@@ -239,6 +239,11 @@ void hyperdht_stream_close(hyperdht_stream_t* stream) {
+     stream->duplex->end();
+ }
+ 
++void hyperdht_stream_destroy(hyperdht_stream_t* stream) {
++    if (!stream || stream->closed || !stream->duplex) return;
++    stream->duplex->destroy(0);
++}
++
+ int hyperdht_stream_is_open(const hyperdht_stream_t* stream) {
+     if (!stream || !stream->duplex) return 0;
+     return stream->duplex->is_connected() ? 1 : 0;
 diff --git a/src/holepunch.cpp b/src/holepunch.cpp
 index 69dd433..fc7fe40 100644
 --- a/src/holepunch.cpp
@@ -573,7 +699,7 @@ index 69dd433..fc7fe40 100644
          // Destroy puncher (stops timer, releases holders, clears callbacks).
          // Don't call close() — destroy() handles cleanup, and close()
 diff --git a/src/rpc.cpp b/src/rpc.cpp
-index facd32b..2d5c59b 100644
+index facd32b..5c46cf0 100644
 --- a/src/rpc.cpp
 +++ b/src/rpc.cpp
 @@ -363,7 +363,7 @@ void RpcSocket::send_now(InflightRequest* req) {
@@ -593,11 +719,51 @@ index facd32b..2d5c59b 100644
      inflight->buffer = messages::encode_request(msg);
  #ifndef HYPERDHT_EMBEDDED
      if (msg.internal && msg.command == messages::CMD_PING_NAT &&
+@@ -777,6 +778,10 @@ void RpcSocket::send_probe(const compact::Ipv4Address& to) {
+     udp_send(probe_byte, to);
+ }
+ 
++void RpcSocket::echo_probe(const compact::Ipv4Address& to) {
++    if (probe_echoes_.allow(to, uv_now(loop_))) send_probe(to);
++}
++
+ void RpcSocket::send_probe_ttl(const compact::Ipv4Address& to, int ttl) {
+     auto* ctx = new SendContext;
+     ctx->buf = {0x00};
+diff --git a/src/secret_stream.cpp b/src/secret_stream.cpp
+index 3edd4a0..1a3d6cc 100644
+--- a/src/secret_stream.cpp
++++ b/src/secret_stream.cpp
+@@ -878,7 +878,10 @@ void SecretStreamDuplex::maybe_fire_connect() {
+     if (connected_) return;
+     if (!header_sent_ || !header_received_) return;
+     connected_ = true;
++    // A callback may destroy the stream, and its owner then frees it: see drain_frames().
++    auto alive = alive_;
+     if (on_connect_) on_connect_();
++    if (!*alive) return;
+ 
+     // Replay messages that arrived before the header exchange completed.
+     // JS does this implicitly via Node.js Readable buffer; we do it
+@@ -888,6 +891,7 @@ void SecretStreamDuplex::maybe_fire_connect() {
+     for (const auto& msg : pending) {
+         if (destroyed_ || !on_message_) break;
+         on_message_(msg.data(), msg.size());
++        if (!*alive) return;
+     }
+ }
+ 
 diff --git a/src/server.cpp b/src/server.cpp
-index 9408af5..3f5139a 100644
+index 9408af5..c1d1683 100644
 --- a/src/server.cpp
 +++ b/src/server.cpp
-@@ -233,7 +233,11 @@ void Server::listen(const noise::Keypair& keypair, OnConnectionCb on_connection)
+@@ -228,12 +228,16 @@ void Server::listen(const noise::Keypair& keypair, OnConnectionCb on_connection)
+                             return entry.second && !entry.second->firewalled && entry.second->secure;
+                         }))
+                     return;
+-                socket_.send_probe(from);
++                socket_.echo_probe(from);
+             });
      }
  
      // Start the Announcer
@@ -622,7 +788,7 @@ index 9408af5..3f5139a 100644
  }
  
  // ---------------------------------------------------------------------------
-@@ -697,6 +695,27 @@ std::optional<peer_connect::RelayThroughInfo> Server::select_relay_through_() {
+@@ -697,6 +695,29 @@ std::optional<peer_connect::RelayThroughInfo> Server::select_relay_through_() {
      return info;
  }
  
@@ -642,7 +808,9 @@ index 9408af5..3f5139a 100644
 +            holepunch::is_reserved(address)) continue;
 +        DHT_LOG("  [server] Opening our firewall to LAN client %s:%u\n",
 +                address.host_string().c_str(), address.port);
-+        socket_.udp_send({0x00}, address, socket_.socket_handle());
++        // Not a probe (one byte), which the client's own server would answer,
++        // and not a message: every peer drops it.
++        socket_.udp_send({0xff, 0xff}, address, socket_.socket_handle());
 +        if (++sent == MAX_ADDRESSES) return;
 +    }
 +}
@@ -650,7 +818,7 @@ index 9408af5..3f5139a 100644
  // JS parity: post-handshake work (send reply, rawStream wiring,
  // blind-relay bootstrap, session timer). Shared by the sync and
  // async firewall paths so neither has to duplicate the ~200 lines
-@@ -801,6 +820,10 @@ void Server::on_handshake_result(
+@@ -801,6 +822,10 @@ void Server::on_handshake_result(
      }
  #endif
  
@@ -661,6 +829,21 @@ index 9408af5..3f5139a 100644
      // Send the Noise msg2 reply — to the primary requester and every
      // duplicate queued during the async-firewall window (server-3).
      DHT_LOG("  [server] Sending reply: %zu noise bytes (%zu requesters)\n",
+@@ -1310,9 +1335,11 @@ void Server::start_punch_socket(uint32_t hp_id) {
+     // weak, not shared: on_probe_ is owned BY the PoolSocket, so a strong
+     // capture would be a cycle that never frees the session's socket.
+     pool.on_holepunch_probe(
+-        [weak_pool = std::weak_ptr<holepunch::PoolSocket>(conn.punch_socket)](
+-            const compact::Ipv4Address& from) {
+-            if (auto p = weak_pool.lock(); p && !p->is_closing()) {
++        [weak_pool = std::weak_ptr<holepunch::PoolSocket>(conn.punch_socket),
++         limit = ProbeEchoLimit{}](
++            const compact::Ipv4Address& from) mutable {
++            if (auto p = weak_pool.lock(); p && !p->is_closing() &&
++                limit.allow(from, uv_hrtime() / 1'000'000)) {
+                 p->send_probe(from);
+             }
+         });
 diff --git a/test/test_announcer.cpp b/test/test_announcer.cpp
 index 9c4c622..7b72955 100644
 --- a/test/test_announcer.cpp
@@ -860,11 +1043,146 @@ index 8e38fe0..8cc4ccb 100644
  class ForcedPersistentBootstrap : public ::testing::TestWithParam<int> {};
  
  TEST_P(ForcedPersistentBootstrap, VerifiesAddressBeforeReady) {
+diff --git a/test/test_rpc_ping.cpp b/test/test_rpc_ping.cpp
+index 3569dff..c58eead 100644
+--- a/test/test_rpc_ping.cpp
++++ b/test/test_rpc_ping.cpp
+@@ -162,3 +162,54 @@ TEST(RpcPing, CrossTestWithJS) {
+ 
+     uv_loop_close(&loop);
+ }
++
++// ---------------------------------------------------------------------------
++// Two peers that both answer probes, each with two servers: one probe must not
++// go back and forth, and multiply, for ever.
++// ---------------------------------------------------------------------------
++
++TEST(RpcProbe, AnswersBetweenTwoServersDieOut) {
++    uv_loop_t loop;
++    uv_loop_init(&loop);
++    NodeId id_a{}, id_b{};
++    id_a.fill(1);
++    id_b.fill(2);
++    RpcSocket a(&loop, id_a), b(&loop, id_b);
++    ASSERT_EQ(a.bind(0), 0);
++    ASSERT_EQ(b.bind(0), 0);
++
++    int probes = 0;
++    uint64_t last = 0;
++    for (auto* rpc : {&a, &b})
++        for (int server = 0; server < 2; ++server)
++            rpc->add_probe_listener([&, rpc](const Ipv4Address& from) {
++                ++probes;
++                last = uv_now(&loop);
++                rpc->echo_probe(from);
++            });
++    a.send_probe(Ipv4Address::from_string("127.0.0.1", b.port()));
++
++    const uint64_t start = uv_now(&loop);
++    while (uv_now(&loop) - start < 1500) {
++        uv_run(&loop, UV_RUN_NOWAIT);
++        uv_sleep(1);
++    }
++    EXPECT_GT(probes, 1) << "answered at all";
++    EXPECT_LT(probes, 400);
++    EXPECT_LT(last - start, 1000u) << "still going";
++    a.close();
++    b.close();
++    uv_run(&loop, UV_RUN_DEFAULT);
++    uv_loop_close(&loop);
++}
++
++TEST(RpcProbe, LimitRefills) {
++    hyperdht::ProbeEchoLimit limit;
++    const auto one = Ipv4Address::from_string("1.2.3.4", 5), other = Ipv4Address::from_string("1.2.3.4", 6);
++    int answers = 0;
++    for (int i = 0; i < 100; ++i) answers += limit.allow(one, 1000);
++    EXPECT_EQ(answers, 32);
++    EXPECT_TRUE(limit.allow(other, 1000));
++    EXPECT_TRUE(limit.allow(one, 2000));
++    EXPECT_FALSE(limit.allow(one, 2000));
++}
+diff --git a/test/test_secret_stream.cpp b/test/test_secret_stream.cpp
+index 6eabeae..a94e99d 100644
+--- a/test/test_secret_stream.cpp
++++ b/test/test_secret_stream.cpp
+@@ -1045,3 +1045,51 @@ TEST(SecretStreamDuplex, MalformedFrameWhilePausedDoesNotUseAfterFree) {
+     EXPECT_EQ(dup_r, nullptr) << "consumer freed it from on_close";
+     lb.shutdown_called = true;  // both sides already torn down
+ }
++
++// A consumer may destroy the stream from inside its callbacks, and frees it
++// from on_close. `in_connect`: from on_connect; otherwise from on_message,
++// for messages replayed after the connect as well as later ones. The other
++// side never ends its own half: destroy() must not wait for it.
++static void destroy_inside_callback(bool in_connect) {
++    using namespace duplex_test;
++    DuplexLoopback lb;
++    auto [ih, rh] = make_handshake_pair();
++    SecretStreamDuplex dup_i(&lb.stream1, ih, &lb.loop);
++    auto* dup_r = new SecretStreamDuplex(&lb.stream2, rh, &lb.loop);
++    int messages = 0;
++    bool closed_r = false, closed_i = false;
++
++    dup_i.on_connect([&]() {
++        const uint8_t byte = 1;
++        for (int i = 0; i < 20; ++i) dup_i.write(&byte, 1, nullptr);
++    });
++    dup_i.on_close([&](int) { closed_i = true; });
++    dup_r->on_connect([&]() { if (in_connect) dup_r->destroy(0); });
++    dup_r->on_message([&](const uint8_t*, size_t) { ++messages; dup_r->destroy(0); });
++    dup_r->on_close([&](int) {
++        closed_r = true;
++        delete dup_r;
++        dup_r = nullptr;
++    });
++    dup_i.start();
++    dup_r->start();
++
++    uv_timer_t stop;
++    uv_timer_init(&lb.loop, &stop);
++    auto finish = [&]() {
++        uv_close(reinterpret_cast<uv_handle_t*>(&stop), nullptr);
++        EXPECT_TRUE(closed_r);
++        EXPECT_TRUE(closed_i) << "the other side must notice";
++        dup_i.destroy(0);
++        lb.close_sockets();
++    };
++    stop.data = &finish;
++    uv_timer_start(&stop, [](uv_timer_t* t) { (*static_cast<decltype(finish)*>(t->data))(); }, 1500, 0);
++    uv_run(&lb.loop, UV_RUN_DEFAULT);
++    EXPECT_EQ(messages, in_connect ? 0 : 1);
++    EXPECT_EQ(dup_r, nullptr);
++    lb.shutdown_called = true;
++}
++
++TEST(SecretStreamDuplex, DestroyInsideOnConnect) { destroy_inside_callback(true); }
++TEST(SecretStreamDuplex, DestroyInsideOnMessage) { destroy_inside_callback(false); }
 diff --git a/test/test_server_punch_socket.cpp b/test/test_server_punch_socket.cpp
-index 6dd5ec9..4394cb5 100644
+index 6dd5ec9..fb41d95 100644
 --- a/test/test_server_punch_socket.cpp
 +++ b/test/test_server_punch_socket.cpp
-@@ -336,7 +336,9 @@ class ServerPunchSocket : public ::testing::Test {
+@@ -61,6 +61,8 @@ struct FakeNode {
+     std::vector<std::pair<uint16_t, Ipv4Address>> queued_pings;  // tid, src
+     int probes = 0;
+     uint16_t first_probe_src = 0;
++    int openers = 0;  // The two bytes that only open the sender's firewall
++    uint16_t first_opener_src = 0;
+     std::vector<std::pair<std::vector<uint8_t>, uint16_t>> handshakes;
+     std::vector<std::pair<std::vector<uint8_t>, uint16_t>> rounds;
+ 
+@@ -113,6 +115,10 @@ struct FakeNode {
+             if (self->probes++ == 0) self->first_probe_src = src;
+             return;
+         }
++        if (len == 2 && data[0] == 0xff && data[1] == 0xff) {
++            if (self->openers++ == 0) self->first_opener_src = src;
++            return;
++        }
+         messages::Request req;
+         messages::Response resp;
+         if (messages::decode_message(data, len, req, resp) !=
+@@ -336,7 +342,9 @@ class ServerPunchSocket : public ::testing::Test {
      // `relayed` picks JS's `direct` split: FROM_RELAY carries a peerAddress,
      // FROM_CLIENT does not.
      void do_handshake(bool relayed,
@@ -875,7 +1193,7 @@ index 6dd5ec9..4394cb5 100644
          noise::Seed client_seed{};
          client_seed.fill(0x22);
          auto client_kp = noise::generate_keypair(client_seed);
-@@ -350,14 +352,14 @@ class ServerPunchSocket : public ::testing::Test {
+@@ -350,14 +358,14 @@ class ServerPunchSocket : public ::testing::Test {
          cp.firewall = client_fw;
          cp.udx = peer_connect::UdxInfo{1, false, CLIENT_UDX_ID, 0};
          cp.has_secret_stream = true;
@@ -892,7 +1210,7 @@ index 6dd5ec9..4394cb5 100644
          } else {
              hs_msg.mode = peer_connect::MODE_FROM_CLIENT;
          }
-@@ -479,6 +481,27 @@ TEST_F(ServerPunchSocket, HandshakeReplyEgressesFromPunchSocket) {
+@@ -479,6 +487,29 @@ TEST_F(ServerPunchSocket, HandshakeReplyEgressesFromPunchSocket) {
      EXPECT_EQ(src, punch_port());
  }
  
@@ -903,9 +1221,10 @@ index 6dd5ec9..4394cb5 100644
 +                 client_node().addr(),
 +                 Ipv4Address::from_string(our_public_.host_string(), 1234));
 +
-+    ASSERT_TRUE(run_loop_until([&] { return client_node().probes > 0; }));
++    ASSERT_TRUE(run_loop_until([&] { return client_node().openers > 0; }));
++    EXPECT_EQ(client_node().probes, 0) << "its own server would answer that";
 +    // The server socket is the one we advertise, also while firewalled.
-+    EXPECT_EQ(client_node().first_probe_src, port_of(socket_->socket_handle()));
++    EXPECT_EQ(client_node().first_opener_src, port_of(socket_->socket_handle()));
 +}
 +
 +TEST_F(ServerPunchSocket, RelayedHandshakeFromAnotherNetworkSendsNothingToItsLan) {
@@ -914,6 +1233,7 @@ index 6dd5ec9..4394cb5 100644
 +    do_handshake(/*relayed=*/true, peer_connect::FIREWALL_CONSISTENT,
 +                 client_node().addr());
 +    pump_ms(50);
++    EXPECT_EQ(client_node().openers, 0);
 +    EXPECT_EQ(client_node().probes, 0);
 +}
 +

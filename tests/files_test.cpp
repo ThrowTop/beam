@@ -13,6 +13,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "files.h"
+#include "folder_files.h"
 
 int main() {
     int failures = 0;
@@ -52,13 +53,35 @@ int main() {
         config->set_send_to(false);
         config->set_filey(true);
         config->pair({key, "new name"});
+        const std::array<uint8_t, 16> number{1, 2, 3};
+        const beam::FolderCode code = config->code_for(number, L"D:/my photos");
+        check(code.name == "my photos" && beam::folder_code(beam::to_text(code)) == code, "folder code round trip");
+        check(code.key != config->code_for({9}, L"D:/my photos").key && code.key != config->public_key(), "a new number makes a new code");
+        const std::string text = beam::to_text(code);
+        check(!beam::folder_code(text.substr(0, 97)) && !beam::folder_code(text + "/x") && !beam::folder_code(text.substr(0, 97) + "..") && !beam::folder_code("x" + text), "bad folder codes");
+        config->folders = {{true, true, number, code, L"D:/my photos"}, {false, false, {}, code, L"D:/copy | of it"}};
         check(config->save(), "save");
         const auto again = beam::Config::open(home, error);
         check(again && again->name() == "b\xc3\xa5t" && !again->visible() && !again->notify() && !again->send_to() && again->filey(), "settings after a restart");
         check(again && again->folder_for(key) == L"D:/from laptop" && again->folder_for(other) == L"D:/all", "folders after a restart");
+        check(again && again->folders == config->folders, "shared folders after a restart");
         check(again && again->peers() == config->peers(), "PCs after a restart");
     } else {
         check(false, error.c_str());
+    }
+    {
+        const auto root = home / "shared";
+        std::filesystem::create_directories(root / ".beam");
+        beam::write_all(root / ".beam" / "copy.txt", "3 5 a.txt\n4 6 B.txt\nx y z\n1 1 ../out\n5 7 A.TXT\n- b.txt\n9 9 cut off");
+        const auto record = beam::Record::load(root);
+        check(record.files().size() == 1 && record.find(beam::name_key("a.txt")) == beam::FileInfo{5, 7}, "a record with broken lines");
+        beam::write_all(root / "a.txt", "12345");
+        const beam::Entry shared{"a.txt", *beam::file_info(root / "a.txt")};
+        const auto key = beam::name_key("a.txt");
+        check(beam::make_plan(root, {{key, shared, {}}}, true).same.size() == 1, "the same file");
+        check(beam::make_plan(root, {{key, {}, shared}}, true).removed.size() == 1, "deleted there, unchanged here");
+        check(beam::make_plan(root, {{key, {}, shared}}, false).removed.empty(), "an incomplete list deletes nothing");
+        check(beam::make_plan(root, {{key, {}, beam::Entry{"a.txt", {5, 1}}}}, true).removed.empty(), "deleted there, changed here");
     }
     {
         const auto filey = home / "Filey", actions = filey / "Actions" / "Actions.conf";

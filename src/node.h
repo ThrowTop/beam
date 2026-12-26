@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "files.h"
+#include "folders.h"
 
 namespace beam {
 
@@ -46,6 +47,9 @@ struct NodeOptions {
     std::function<std::filesystem::path(const Key&)> folder;
     std::function<bool(const Key&)> is_paired;
     std::function<void(const Event&)> on_event;
+    std::function<void(const FolderState&)> on_folder;
+    // Moves files to the Recycle Bin and waits for it. Called on worker threads.
+    std::function<bool(const std::vector<std::filesystem::path>&)> recycle;
 };
 
 // Owns its thread. send(), cancel() and stop() may be called from any thread.
@@ -58,6 +62,8 @@ public:
     // PC sees as Refused until it is paired there, and here as SendFinished after that.
     uint64_t send(const Key& peer, std::vector<SourceFile> files);
     void cancel(uint64_t transfer);  // Sending only; ends without a further event.
+    void set_folders(std::vector<FolderSpec> folders);  // The shared folders that are on
+    void sync_folder(const Key& id);                    // Compare everything again now
     void stop();
 
     struct Impl;

@@ -5,11 +5,12 @@ Builds and tests beam. Needs clang, cmake (4.3+) and ninja on PATH, and python f
 .EXAMPLE
 ./dev.ps1 -Task deps       # once: gets the libraries into deps
 ./dev.ps1                  # build/release/beam.exe and beam-app.exe
-./dev.ps1 -Task test       # file rules, then real transfers over the public DHT (about a minute)
+./dev.ps1 -Task test       # file rules, then real transfers and shared folders over the public DHT (about a minute)
+./dev.ps1 -Task fuzz       # shared folders and broken messages in a build that finds memory errors (about a minute)
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('build', 'test', 'deps')] [string]$Task = 'build',
+    [ValidateSet('build', 'test', 'fuzz', 'deps')] [string]$Task = 'build',
     [int]$SpeedMB = 512  # test: size of the speed measurement, 0 to skip it
 )
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,22 @@ $build = Join-Path $PSScriptRoot 'build/release'
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Program failed ($LASTEXITCODE)." }
+}
+
+# Its three parts do not depend on each other.
+function Start-FolderTests([string]$Build) {
+    foreach ($part in 'normal', 'owners', 'readers') {
+        Start-ThreadJob {
+            $work = Join-Path ([IO.Path]::GetTempPath()) "beam-folder-test-$PID-$using:part"
+            $lines = & "$using:Build/beam-folder-test.exe" $work $using:part
+            $failed = $LASTEXITCODE -ne 0
+            if ($failed) { $lines } else { "shared folders, $using:part`: passed" }
+            # The junction goes first, and only the link: what it points to is in the work folder too.
+            Get-ChildItem $work -Recurse -Force -Attributes ReparsePoint | ForEach-Object { [IO.Directory]::Delete($_.FullName) }
+            Remove-Item -Recurse -Force $work
+            if ($failed) { throw "beam-folder-test $using:part failed." }
+        }
+    }
 }
 
 Push-Location $PSScriptRoot
@@ -40,19 +57,32 @@ try {
         Invoke-Checked git @('-C', 'deps/hyperdht-cpp', 'apply', "$PSScriptRoot/cmake/hyperdht-cpp.patch")
         return
     }
+    if ($Task -eq 'fuzz') {
+        $build = Join-Path $PSScriptRoot 'build/checked'
+        if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'checked') }
+        Invoke-Checked cmake @('--build', '--preset', 'checked', '--target', 'beam-tests', 'beam-folder-test', 'beam-fuzz')
+        Copy-Item (Join-Path (& clang -print-resource-dir) 'lib/windows/clang_rt.asan_dynamic-x86_64.dll') $build
+        New-Item -ItemType Directory -Force "$build/corpus" | Out-Null  # Kept: every run starts from what the last ones found.
+        $folders = Start-FolderTests $build
+        $quick = Start-ThreadJob { & "$using:build/beam-tests.exe"; if ($LASTEXITCODE -ne 0) { throw 'beam-tests failed.' } }
+        try { Invoke-Checked "$build/beam-fuzz.exe" @("$build/corpus", '-max_total_time=60', '-max_len=2000', '-verbosity=0', "-artifact_prefix=$build/") }
+        finally { @($quick) + $folders | Receive-Job -Wait -AutoRemoveJob }
+        return
+    }
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
-    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test' } else { 'beam', 'beam-app' }
+    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test', 'beam-folder-test' } else { 'beam', 'beam-app' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)
     if ($Task -eq 'test') {
         # They do not depend on each other, so they run together.
         $quick = Start-ThreadJob { & "$using:build/beam-tests.exe"; if ($LASTEXITCODE -ne 0) { throw 'beam-tests failed.' } }
         $found = Start-ThreadJob { & "$using:build/beam-discovery-test.exe"; if ($LASTEXITCODE -ne 0) { throw 'beam-discovery-test failed.' } }
+        $folders = Start-FolderTests $build
         $work = Join-Path ([IO.Path]::GetTempPath()) "beam-test-$PID"
         New-Item -ItemType Directory $work | Out-Null
         try { Invoke-Checked python @('-I', '-X', 'utf8', 'tests/transfer_test.py', "$build/beam.exe", $work, "$SpeedMB") }
         finally {
             Remove-Item -Recurse -Force $work
-            $quick, $found | Receive-Job -Wait -AutoRemoveJob
+            @($quick, $found) + $folders | Receive-Job -Wait -AutoRemoveJob
         }
     }
 } finally { Pop-Location }
