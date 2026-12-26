@@ -25,12 +25,14 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   (links for browsers, over WebRTC), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
   helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
   `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (the right-click
-  menu), `shell` (the rest of Windows).
+  menu), `install` (Start menu, list of installed apps), `shell` (the rest of Windows).
 - The right-click menu has one item, "Beam", that opens into the paired PCs and a link (owner). It is registry entries only, so
   nothing of beam runs inside Explorer; Filey shows it as part of the system's menu. Windows starts `beam-app --verb` for a click.
   Clicks on entries with a long key name do nothing, without an error. In a test it is only on `*.beam-test` files; take it out
   after a window test (`HKCU\Software\Classes\SystemFileAssociations\.beam-test`). In Filey's `Actions.conf` only the lines
   between beam's two comments, from 0.1.0, are beam's: `remove_old_filey` takes them out. Never touch the others.
+- beam stays in the folder it was unpacked to (no installer). `beam-app --unregister` takes everything of beam out of Windows, and is
+  what the list of installed apps starts: whatever new thing beam puts into Windows must go there too.
 - The icon is the window's light: orange, falling from the top edge of a near-black tile past its bottom, in a fine
   gradient from a hot middle to a clear edge (owner).
   `assets/icon.png` is it at 256 px, `assets/beam.ico` at all sizes; replace both together. They are drawn with an

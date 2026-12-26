@@ -986,6 +986,8 @@ void Window::settings_page() {
     toggle("visible", "Visible on the local network", now.visible ? "Other PCs here can find this one to pair" : "PCs can still pair with a code", now.visible,
            [this](bool on) { model_.set_visible(on); });
     toggle("sign-in", "Start at sign-in", "", now.at_sign_in, [this](bool on) { model_.set_at_sign_in(on); });
+    toggle("registered", "In the Start menu", "Windows' search finds beam, and its list of apps can uninstall it", now.registered,
+           [this](bool on) { model_.set_registered(on); });
     toggle("menu", "Beam in the right-click menu", "Your PCs and links, for files and folders", now.menu, [this](bool on) { model_.set_menu(on); });
 
     section("Received files");

@@ -50,7 +50,7 @@ Request decode(const std::string& text) {
         at = end + 1;
     }
     Request request;
-    if (lines.size() < 2 || lines[0].size() != 1 || lines[0][0] < '0' || lines[0][0] > '5') return request;
+    if (lines.size() < 2 || lines[0].size() != 1 || lines[0][0] < '0' || lines[0][0] > '6') return request;
     request.kind = Request::Kind(lines[0][0] - '0');
     request.peer = std::move(lines[1]);
     request.paths.assign(std::make_move_iterator(lines.begin() + 2), std::make_move_iterator(lines.end()));
@@ -95,6 +95,18 @@ bool hand_over(const std::string& name, const Request& request) {
     const bool sent = WriteFile(pipe, text.data(), DWORD(text.size()), &written, nullptr) && written == text.size();
     CloseHandle(pipe);
     return sent;
+}
+
+bool quit_running(const std::string& name) {
+    const std::wstring mutex_name = L"Local\\beam-" + to_wide(name);
+    for (int attempt = 0; attempt < 150; ++attempt) {
+        const HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, mutex_name.c_str());
+        if (!mutex) return true;
+        CloseHandle(mutex);
+        hand_over(name, {Request::Kind::Quit, "", {}});
+        Sleep(100);
+    }
+    return false;
 }
 
 void listen(const std::string& name, std::function<void(Request)> on_request) {
@@ -272,5 +284,7 @@ std::vector<std::string> arguments() {
 }
 
 void show_error(const std::string& text) { MessageBoxW(nullptr, to_wide(text).c_str(), L"beam", MB_OK | MB_ICONERROR); }
+
+void show_message(const std::string& text) { MessageBoxW(nullptr, to_wide(text).c_str(), L"beam", MB_OK | MB_ICONINFORMATION); }
 
 }  // namespace beam::shell

@@ -5,6 +5,9 @@
 // Windows starts it as "beam-app --verb" for a click in the right-click menu (menus.h).
 // It also starts itself for work that loads Explorer's libraries, which must not stay in memory:
 // --menus, --open <folder>, --recycle <list> and --choose.
+//
+// "beam-app --register" puts it into the Start menu and the list of installed apps, "--register off" takes it out. Uninstalling it there starts
+// "beam-app --unregister", which takes everything of beam out of Windows.
 
 #include <windows.h>
 
@@ -14,6 +17,7 @@
 #include <cstdlib>
 #include <memory>
 
+#include "install.h"
 #include "menus.h"
 #include "model.h"
 #include "tray.h"
@@ -24,16 +28,45 @@ using shell::Request;
 
 namespace {
 
-// Two at once must not mix their entries.
+// Two at once must not mix their entries. Ends with the program.
+void wait_for_turn() { WaitForSingleObject(CreateMutexW(nullptr, FALSE, L"Local\\beam-menus"), 10000); }
+
 void write_menus(const std::filesystem::path& home, bool test) {
-    const HANDLE turn = CreateMutexW(nullptr, FALSE, L"Local\\beam-menus");
-    WaitForSingleObject(turn, 10000);
     std::string error;
     if (const auto config = Config::open(home, error)) {
         update_menu(shell::program(), config->peers(), config->menu(), test ? home : std::filesystem::path());
         if (!test) remove_old_menus();
     }
-    ReleaseMutex(turn);
+    // beam may have moved, or be a new version.
+    const std::filesystem::path test_home = test ? home : std::filesystem::path();
+    if (is_registered(test_home)) set_registered(shell::program(), true, test_home);
+}
+
+// The programs, the settings and the received files stay: they are the user's to delete.
+int unregister(const std::filesystem::path& home, bool test) {
+    std::string error;
+    std::optional<Config> config = Config::open(home, error);
+    bool ok = config && shell::quit_running(to_code(config->public_key()).substr(0, 16));
+    if (ok) {
+        config->reload();
+        config->set_menu(false);  // Or the next start would put it back.
+        ok = config->save();
+    }
+    if (ok) {
+        if (!test) shell::set_starts_at_sign_in(false);
+        wait_for_turn();
+        write_menus(home, test);
+        ok = set_registered(shell::program(), false, test ? home : std::filesystem::path());
+    }
+    if (test) return ok ? 0 : 1;
+    if (ok) {
+        shell::show_message("beam is no longer part of Windows. To delete it too, delete its folder:\n\n" +
+                            to_utf8(std::filesystem::path(shell::program()).parent_path().native()) +
+                            "\n\nYour pairings and settings are in:\n\n" + to_utf8(home.native()));
+    } else {
+        shell::show_error("beam could not be taken out of Windows. " + error);
+    }
+    return ok ? 0 : 1;
 }
 
 }  // namespace
@@ -64,10 +97,20 @@ int main() {
         } else if (arguments[i] == "--recycle" && i + 1 < arguments.size()) {
             shell::do_recycle(arguments[i + 1]);
             return 0;
+        } else if (arguments[i] == "--register" || arguments[i] == "--unregister") {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+            const bool on = i + 1 >= arguments.size() || arguments[i + 1] != "off";
+            if (arguments[i] == "--register") wait_for_turn();
+            const int result = arguments[i] == "--unregister" ? unregister(home, test)
+                               : set_registered(shell::program(), on, test ? home : std::filesystem::path()) ? 0 : 1;
+            CoUninitialize();
+            return result;
         } else if (arguments[i] == "--menus" || arguments[i] == "--open") {
             if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
-            if (arguments[i] == "--menus") write_menus(home, test);
-            else if (i + 1 < arguments.size()) shell::do_open_folder(arguments[i + 1]);
+            if (arguments[i] == "--menus") {
+                wait_for_turn();
+                write_menus(home, test);
+            } else if (i + 1 < arguments.size()) shell::do_open_folder(arguments[i + 1]);
             CoUninitialize();
             return 0;
         } else if (arguments[i] == "--choose" && i + 4 < arguments.size()) {
@@ -137,6 +180,7 @@ int main() {
         return 1;
     }
     const auto take = [&](const Request& next) {
+        if (next.kind == Request::Kind::Quit) return PostQuitMessage(0);
         if (next.kind != Request::Kind::Folder) window.show();
         model.handle(next);
     };

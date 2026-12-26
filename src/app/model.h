@@ -51,6 +51,7 @@ struct Preferences {
     bool notify = true;
     bool at_sign_in = false;
     bool menu = true;
+    bool registered = false;  // In the Start menu and the list of installed apps
     bool operator==(const Preferences&) const = default;
 };
 
@@ -95,6 +96,7 @@ public:
     void set_notify(bool on);
     void set_at_sign_in(bool on);
     void set_menu(bool on);
+    void set_registered(bool on);
     void set_ssh(const Key& peer, bool on);  // Whether it may use this PC's SSH server
 
     void send(const Key& peer, std::vector<std::string> paths);
@@ -125,6 +127,8 @@ private:
     std::string add_folder(SharedFolder folder);
     void peers_changed();
     void update_menus();
+    void run_helper(std::vector<std::string> arguments);  // Work that loads Explorer's libraries
+    bool registered_now() const;
     void changed() { if (on_change) on_change(); }
     void found_changed();
     void asked_by(const Key& key);
@@ -150,6 +154,7 @@ private:
     std::vector<uint64_t> cancelled_;
     bool test_ = false;
     bool at_sign_in_ = false;
+    bool registered_ = false;
 };
 
 }  // namespace beam

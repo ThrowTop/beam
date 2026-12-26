@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "folder_files.h"
+#include "install.h"
 
 namespace beam {
 
@@ -77,6 +78,7 @@ bool Model::start(Config config, bool test, std::string& error) {
     node_ = Node::start(std::move(options), error);
     if (!node_) return false;
     at_sign_in_ = !test_ && shell::starts_at_sign_in();
+    registered_ = registered_now();
     preferences_changed();
     announce();
     folders_changed();
@@ -151,21 +153,26 @@ void Model::peers_changed() {
     update_menus();
 }
 
-void Model::update_menus() {
-    std::vector<std::string> arguments = {"--menus"};
+void Model::update_menus() { run_helper({"--menus"}); }
+
+void Model::run_helper(std::vector<std::string> arguments) {
     if (test_) arguments.insert(arguments.begin(), {"--home", to_utf8(config_->home().native())});
     shell::run_self(arguments);
 }
 
+bool Model::registered_now() const { return beam::is_registered(test_ ? config_->home() : std::filesystem::path()); }
+
 void Model::refresh() {
     config_->reload();
     peers = config_->peers();
+    registered_ = registered_now();
     preferences_changed();
 }
 
 void Model::preferences_changed() {
     preferences = Preferences{.name = config_->name(), .folder = config_->folder(), .visible = config_->visible(),
-                              .notify = config_->notify(), .at_sign_in = at_sign_in_, .menu = config_->menu()};
+                              .notify = config_->notify(), .at_sign_in = at_sign_in_, .menu = config_->menu(),
+                              .registered = registered_};
     changed();
 }
 
@@ -218,6 +225,12 @@ void Model::set_at_sign_in(bool on) {
 void Model::set_menu(bool on) {
     change([&](Config& config) { config.set_menu(on); });
     update_menus();
+}
+
+void Model::set_registered(bool on) {
+    run_helper({"--register", on ? "on" : "off"});
+    registered_ = on;
+    preferences_changed();
 }
 
 // Not while the owner looks at beam: the window shows the transfer.

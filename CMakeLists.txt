@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.3)
-project(beam VERSION 0.1.1 LANGUAGES C CXX)
+project(beam VERSION 0.1.2 LANGUAGES C CXX)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "beam builds with Clang; found ${CMAKE_CXX_COMPILER_ID}.")
@@ -72,10 +72,12 @@ target_compile_options(beam PRIVATE -Wall -Wextra)
 target_link_libraries(beam PRIVATE beam_core shell32)
 
 # The app: plain Win32, because it runs all day. No interface library, no graphics card.
-add_executable(beam-app src/app/main.cpp src/app/model.cpp src/app/shell.cpp src/app/menus.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
+add_executable(beam-app src/app/main.cpp src/app/model.cpp src/app/shell.cpp src/app/menus.cpp src/app/install.cpp src/app/tray.cpp src/app/window.cpp src/app/drop.cpp)
 target_compile_options(beam-app PRIVATE -Wall -Wextra)
 target_link_libraries(beam-app PRIVATE beam_core shell32 ole32 advapi32 gdi32 user32 dwmapi uxtheme uuid)
 target_link_options(beam-app PRIVATE -Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup)
+
+set_source_files_properties(src/app/install.cpp PROPERTIES COMPILE_DEFINITIONS "BEAM_VERSION=L\"${PROJECT_VERSION}\"")
 
 # The icon of both programs.
 set(BEAM_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/beam.ico")
@@ -99,7 +101,7 @@ target_link_libraries(beam-drag PRIVATE shell32 ole32 user32 uuid)
 target_link_options(beam-drag PRIVATE -municode)
 add_executable(beam-tests EXCLUDE_FROM_ALL tests/files_test.cpp src/app/menus.cpp src/app/shell.cpp src/app/drop.cpp)
 target_link_libraries(beam-tests PRIVATE beam_core shell32 ole32 advapi32 user32 uuid)
-add_executable(beam-menu-test EXCLUDE_FROM_ALL tests/menu_test.cpp src/app/menus.cpp src/app/shell.cpp)
+add_executable(beam-menu-test EXCLUDE_FROM_ALL tests/menu_test.cpp src/app/menus.cpp src/app/install.cpp src/app/shell.cpp)
 target_link_libraries(beam-menu-test PRIVATE beam_core shell32 ole32 advapi32 user32 uuid)
 target_link_options(beam-menu-test PRIVATE -municode)
 add_executable(beam-discovery-test EXCLUDE_FROM_ALL tests/discovery_test.cpp)

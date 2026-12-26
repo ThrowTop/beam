@@ -22,6 +22,7 @@ struct Request {
         Folder,  // Where received files go. peer: the code of the PC it is for, or empty for the default
         ShareFolder,
         CopyFolder,  // peer: the code of the shared folder; the path: where its folder goes
+        Quit,
     } kind = Kind::Show;
     std::string peer;
     std::vector<std::string> paths;  // UTF-8
@@ -30,6 +31,7 @@ struct Request {
 // False when another instance has this name; it then got the request.
 bool become_only_instance(const std::string& name, const Request& request);
 bool hand_over(const std::string& name, const Request& request);  // False when nobody took it.
+bool quit_running(const std::string& name);  // Waits until it has ended. True also when none runs.
 // Calls back on a thread of its own, until stop_listening().
 void listen(const std::string& name, std::function<void(Request)> on_request);
 void stop_listening(const std::string& name);  // Before the slow part of quitting, so a new start does not land here.
@@ -58,5 +60,6 @@ void set_starts_at_sign_in(bool on);
 
 std::vector<std::string> arguments();  // UTF-8, without the program
 void show_error(const std::string& text);
+void show_message(const std::string& text);
 
 }  // namespace beam::shell

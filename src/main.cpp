@@ -37,6 +37,8 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam share <folder>           let others keep a read-only copy of a folder, until Ctrl+C
   beam copy <code> <folder>     keep a copy of a shared folder there, until Ctrl+C
   beam allow-ssh <name> on|off  let that PC use this PC's SSH server
+  beam register                 put the app into the Start menu and Windows' list of apps
+  beam unregister               quit the app and take everything of beam out of Windows
   beam ssh-pipe <name>          for ssh: -o ProxyCommand="beam ssh-pipe <name>"
 
 Add --home <folder> first to use another settings folder.
@@ -257,10 +259,32 @@ int run_link(std::vector<SourceFile> files) {
     return finished.wait();
 }
 
+// The app does it: this program has nothing of Explorer.
+int run_app(const std::wstring& arguments) {
+    std::wstring program(32768, L'\0');
+    program.resize(GetModuleFileNameW(nullptr, program.data(), DWORD(program.size())));
+    program = (std::filesystem::path(program).parent_path() / L"beam-app.exe").native();
+    std::wstring line = L"\"" + program + L"\" " + arguments;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+        return fail("beam-app.exe is not next to this program");
+    AllowSetForegroundWindow(process.dwProcessId);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD result = 1;
+    GetExitCodeProcess(process.hProcess, &result);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return result == 0 ? 0 : fail("that did not work");
+}
+
 int run(std::vector<std::wstring> args) {
     std::filesystem::path home = default_home();
+    std::wstring app_home;
     if (args.size() >= 2 && args[0] == L"--home") {
         home = args[1];
+        app_home = L"--home \"" + std::filesystem::absolute(home).native() + L"\" ";
         args.erase(args.begin(), args.begin() + 2);
     }
     const std::string command = args.empty() ? "" : to_utf8(args[0]);
@@ -310,6 +334,7 @@ int run(std::vector<std::wstring> args) {
         for (const Peer& peer : config->peers()) std::printf("%s  %s\n", to_code(peer.key).c_str(), peer.name.c_str());
         return 0;
     }
+    if ((command == "register" || command == "unregister") && args.size() == 1) return run_app(app_home + L"--" + args[0]);
     if (command == "allow-ssh" && args.size() == 3 && (args[2] == L"on" || args[2] == L"off")) {
         const Peer* peer = config->find(to_utf8(args[1]));
         if (!peer) return fail("no paired PC has that name");

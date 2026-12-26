@@ -121,7 +121,8 @@ folder. **New code** makes the old one useless, for all of them at once.
 
 ## Your way
 
-Choose where files from each PC go, hide this PC from the local network, start with Windows, or leave the right-click menu as it was.
+Choose where files from each PC go, hide this PC from the local network, start with Windows, add beam to the Start menu, or leave the
+right-click menu as it was.
 
 <div align="center">
 <img src="screenshots/settings.png" width="560" alt="beam's settings">
@@ -136,7 +137,27 @@ beam nearby                    # PCs with beam open on this network
 beam receive                   # receive without the app; not while the app runs
 beam share C:\photos           # a code for a read-only copy that follows the folder, until Ctrl+C
 beam copy <code> D:\photos     # keep such a copy, until Ctrl+C
+beam register                  # into the Start menu and Windows' list of apps
+beam unregister                # quit the app and take everything of beam out of Windows
 ```
+
+## SSH to your other PC
+
+A terminal on your other PC, without opening a port or a VPN: beam carries the connection of the `ssh` that comes with
+Windows. beam itself runs no commands. The other PC's own SSH server decides who may log in.
+
+1. The other PC needs an SSH server: **Settings → System → Optional features → OpenSSH Server**. Set up a login with a key there.
+   beam connects from the PC itself, so the server can listen on `127.0.0.1` only and stay closed to the network.
+2. There, allow this PC: `beam allow-ssh my-pc on`, or right-click its card, **Let it use SSH here**.
+3. On this PC, add to `.ssh\config` in your user folder:
+
+```
+Host laptop
+    User me
+    ProxyCommand "C:/path/to/beam.exe" ssh-pipe laptop
+```
+
+Then `ssh laptop`, `scp` and `sftp` work as usual, as long as beam runs on the other PC.
 
 ## Install
 
@@ -146,6 +167,9 @@ beam copy <code> D:\photos     # keep such a copy, until Ctrl+C
    another network? Choose **Use a Code** and enter each PC's code on the other one.
 
 Files arrive in `Downloads\beam` until you choose another folder.
+
+To find beam by searching, turn on **In the Start menu** in its Settings. Windows' list of installed apps can then uninstall it:
+that ends beam and removes its entries. Its folder and your settings stay until you delete them.
 
 beam is not signed yet, so Windows may show "Windows protected your PC": **More info**, then **Run anyway**.
 
