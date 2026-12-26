@@ -70,19 +70,28 @@ try {
         return
     }
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
-    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test', 'beam-folder-test' } else { 'beam', 'beam-app' }
+    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test' } else { 'beam', 'beam-app' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)
     if ($Task -eq 'test') {
         # They do not depend on each other, so they run together.
         $quick = Start-ThreadJob { & "$using:build/beam-tests.exe"; if ($LASTEXITCODE -ne 0) { throw 'beam-tests failed.' } }
         $found = Start-ThreadJob { & "$using:build/beam-discovery-test.exe"; if ($LASTEXITCODE -ne 0) { throw 'beam-discovery-test failed.' } }
+        $menu = Start-ThreadJob {
+            $work = Join-Path ([IO.Path]::GetTempPath()) "beam-menu-test-$PID"
+            New-Item -ItemType Directory $work | Out-Null
+            $lines = & "$using:build/beam-menu-test.exe" "$using:build/beam-app.exe" $work
+            $failed = $LASTEXITCODE -ne 0
+            Remove-Item -Recurse -Force $work
+            if ($failed) { $lines; throw 'beam-menu-test failed.' }
+            'right-click menu: passed'
+        }
         $folders = Start-FolderTests $build
         $work = Join-Path ([IO.Path]::GetTempPath()) "beam-test-$PID"
         New-Item -ItemType Directory $work | Out-Null
         try { Invoke-Checked python @('-I', '-X', 'utf8', 'tests/transfer_test.py', "$build/beam.exe", $work, "$SpeedMB") }
         finally {
             Remove-Item -Recurse -Force $work
-            @($quick, $found) + $folders | Receive-Job -Wait -AutoRemoveJob
+            @($quick, $found, $menu) + $folders | Receive-Job -Wait -AutoRemoveJob
         }
     }
 } finally { Pop-Location }

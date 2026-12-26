@@ -50,8 +50,7 @@ int main() {
         check(config->set_name("b\xc3\xa5t"), "name");
         config->set_visible(false);
         config->set_notify(false);
-        config->set_send_to(false);
-        config->set_filey(true);
+        config->set_menu(false);
         config->pair({key, "new name"});
         const std::array<uint8_t, 16> number{1, 2, 3};
         const beam::FolderCode code = config->code_for(number, L"D:/my photos");
@@ -62,7 +61,7 @@ int main() {
         config->folders = {{true, true, number, code, L"D:/my photos"}, {false, false, {}, code, L"D:/copy | of it"}};
         check(config->save(), "save");
         const auto again = beam::Config::open(home, error);
-        check(again && again->name() == "b\xc3\xa5t" && !again->visible() && !again->notify() && !again->send_to() && again->filey(), "settings after a restart");
+        check(again && again->name() == "b\xc3\xa5t" && !again->visible() && !again->notify() && !again->menu(), "settings after a restart");
         check(again && again->folder_for(key) == L"D:/from laptop" && again->folder_for(other) == L"D:/all", "folders after a restart");
         check(again && again->folders == config->folders, "shared folders after a restart");
         check(again && again->peers() == config->peers(), "PCs after a restart");
@@ -88,19 +87,13 @@ int main() {
         const std::string own = "# mine\r\n[Cut]\r\nfiles = mp4\r\nrun = cut.exe {file}\r\n";
         std::filesystem::create_directories(actions.parent_path());
         beam::write_all(actions, own);
-        check(beam::update_filey(filey, L"C:\\a b\\beam-app.exe", {"laptop", "desk"}, true), "Filey: write");
-        const std::string first = beam::read_all(actions).value_or("");
-        check(first.starts_with(own) && first.contains("[Send to laptop]\r\nfiles = * folder\r\n") &&
-                  first.contains("run   = \"C:\\a b\\beam-app.exe\" --send \"laptop\" {files}\r\n") && first.contains("--link {files}"), "Filey: actions");
-        beam::write_all(actions, first + "\r\n[After]\r\nfiles = *\r\nrun = x\r\n");
-        beam::update_filey(filey, L"C:\\a b\\beam-app.exe", {"laptop"}, true);
-        const std::string second = beam::read_all(actions).value_or("");
-        check(second.starts_with(own) && second.contains("[After]") && !second.contains("desk") && second.contains("[Send to laptop]"), "Filey: a PC less");
-        beam::update_filey(filey, L"C:\\a b\\beam-app.exe", {"laptop"}, true);
-        check(beam::read_all(actions) == second, "Filey: the same again");
-        beam::update_filey(filey, L"", {"laptop"}, false);
-        check(beam::read_all(actions) == own + "\r\n[After]\r\nfiles = *\r\nrun = x\r\n", "Filey: taken out");
-        check(beam::update_filey(home / "none", L"", {}, true) && !std::filesystem::exists(home / "none"), "Filey: not used");
+        const std::string lines = "\r\n# beam: these lines are beam's own; turn them off in its Settings.\r\n[Send to laptop]\r\nrun = x\r\n# beam: end\r\n";
+        beam::write_all(actions, own + lines + "\r\n[After]\r\nfiles = *\r\nrun = x\r\n");
+        beam::remove_old_filey(filey);
+        check(beam::read_all(actions) == own + "\r\n[After]\r\nfiles = *\r\nrun = x\r\n", "Filey: only beam's lines are taken out");
+        beam::remove_old_filey(filey);
+        beam::remove_old_filey(home / "none");
+        check(beam::read_all(actions) == own + "\r\n[After]\r\nfiles = *\r\nrun = x\r\n" && !std::filesystem::exists(home / "none"), "Filey: nothing to take out");
     }
     if (SUCCEEDED(OleInitialize(nullptr))) {  // What a file manager's drag does, without a mouse.
         const HWND window = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 100, 100, 50, 50, nullptr, nullptr, nullptr, nullptr);

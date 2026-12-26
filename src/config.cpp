@@ -171,15 +171,15 @@ std::optional<Config> Config::open(fs::path home, std::string& error) {
     return config;
 }
 
-// Lines of "folder <path>", "name <name>", "hidden", "silent", "no-send-to", "filey",
+// Lines of "folder <path>", "name <name>", "hidden", "silent", "no-menu",
 // "peer <code> <name>" and, after its peer,
 // "peer-folder <code> <path>".
 // Shared folders: "share <on|off> <number> <path>", and copies: "copy <on|off> <code>|<path>".
 void Config::reload() {
     folder_ = default_folder();
     name_.clear();
-    visible_ = notify_ = send_to_ = true;
-    filey_ = false;
+    visible_ = notify_ = menu_ = true;
+    bool send_to = true, filey = false;  // Version 0.1.0 had two menus.
     peers_.clear();
     folders.clear();
     const std::string text = read_all(home_ / L"config.txt").value_or("");
@@ -214,12 +214,15 @@ void Config::reload() {
             visible_ = false;
         } else if (line == "silent") {
             notify_ = false;
+        } else if (line == "no-menu") {
+            menu_ = false;
         } else if (line == "no-send-to") {
-            send_to_ = false;
+            send_to = false;
         } else if (line == "filey") {
-            filey_ = true;
+            filey = true;
         }
     }
+    if (!send_to && !filey) menu_ = false;
 }
 
 bool Config::save() const {
@@ -227,8 +230,7 @@ bool Config::save() const {
     if (!name_.empty()) text += "name " + name_ + "\n";
     if (!visible_) text += "hidden\n";
     if (!notify_) text += "silent\n";
-    if (!send_to_) text += "no-send-to\n";
-    if (filey_) text += "filey\n";
+    if (!menu_) text += "no-menu\n";
     for (const Peer& peer : peers_) {
         text += "peer " + to_code(peer.key) + " " + peer.name + "\n";
         if (!peer.folder.empty()) text += "peer-folder " + to_code(peer.key) + " " + to_utf8(peer.folder.native()) + "\n";

@@ -89,12 +89,8 @@ does not poll and sets no timers of its own: Windows wakes it when something hap
 
 ## Right-click, send
 
-Your PCs are in the right-click menu. In Explorer they are under **Send to**; in
-[Filey](https://github.com/ThrowTop/Filey-releases) (in the picture) they are in the menu itself.
-
-<div align="center">
-<img src="screenshots/menu.png" width="720" alt="A right-click menu with Send to laptop, Send to desk and Send with a link">
-</div>
+Right-click files or folders and open **Beam**: your PCs are in it, and **Anyone, with a link**. On Windows 11
+it is under **Show more options**. [Filey](https://github.com/ThrowTop/Filey-releases) has it in its menu too.
 
 ## Send to anyone
 
@@ -116,12 +112,16 @@ What you add, change or delete follows within seconds while both PCs are on. Not
 read. If somebody edits a file in their copy and yours changes later, their version is kept as `name (my copy)`. Files you
 delete go to their Recycle Bin.
 
+<div align="center">
+<img src="screenshots/folders.png" width="560" alt="beam with two PCs, a shared folder that one PC is connected to, and an up-to-date copy of somebody else's">
+</div>
+
 The switch next to a folder pauses it, and **Sync now** compares everything again. Everybody with the code can read the
 folder. **New code** makes the old one useless, for all of them at once.
 
 ## Your way
 
-Choose where files from each PC go, hide this PC from the local network, start with Windows, or keep the menus clean.
+Choose where files from each PC go, hide this PC from the local network, start with Windows, or leave the right-click menu as it was.
 
 <div align="center">
 <img src="screenshots/settings.png" width="560" alt="beam's settings">

@@ -23,17 +23,20 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
   (links for browsers, over WebRTC), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
   helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
-  `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (Explorer's Send to and
-  Filey's `Actions.conf`), `shell` (the rest of Windows).
-- In Filey's `Actions.conf` only the lines between beam's two comments are beam's; never touch the others.
+  `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (the right-click
+  menu), `shell` (the rest of Windows).
+- The right-click menu has one item, "Beam", that opens into the paired PCs and a link (owner). It is registry entries only, so
+  nothing of beam runs inside Explorer; Filey shows it as part of the system's menu. Windows starts `beam-app --verb` for a click.
+  Clicks on entries with a long key name do nothing, without an error. In a test it is only on `*.beam-test` files; take it out
+  after a window test (`HKCU\Software\Classes\SystemFileAssociations\.beam-test`). In Filey's `Actions.conf` only the lines
+  between beam's two comments, from 0.1.0, are beam's: `remove_old_filey` takes them out. Never touch the others.
 - The icon is the window's light: orange, falling from the top edge of a near-black tile past its bottom, in a fine
   gradient from a hot middle to a clear edge (owner).
   `assets/icon.png` is it at 256 px, `assets/beam.ico` at all sizes; replace both together. They are drawn with an
   AppleUIKit icon composer, as in the owner's other apps; no icon tools in this repository (owner). `draw_sign`
   in `tray.cpp` draws the tray's.
 - Test the window with `--home <test folder>`: it then opens on the second monitor without taking the
-  front, Windows is left alone, and links and notifications are printed. Folders `SendTo` and `Filey` in
-  the test folder stand in for the real ones. Click with posted messages (`WM_LBUTTONDOWN`/`UP`, client
+  front, Windows is left alone, and links and notifications are printed. Click with posted messages (`WM_LBUTTONDOWN`/`UP`, client
   coordinates) and capture with `tools/test-window.ps1`. Never use the owner's mouse, keyboard or main monitor.
 - After a change to `drop`, drag onto a test window with `beam-drag` (`tests/drag.cpp`, its own CMake
   target): a real drag from another process, without the mouse. Its picture appears for a moment beside the

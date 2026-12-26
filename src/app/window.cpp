@@ -985,10 +985,7 @@ void Window::settings_page() {
     toggle("visible", "Visible on the local network", now.visible ? "Other PCs here can find this one to pair" : "PCs can still pair with a code", now.visible,
            [this](bool on) { model_.set_visible(on); });
     toggle("sign-in", "Start at sign-in", "", now.at_sign_in, [this](bool on) { model_.set_at_sign_in(on); });
-
-    section("Right-click menus");
-    toggle("send-to", "Explorer", "Your PCs and links under Send to", now.send_to, [this](bool on) { model_.set_send_to(on); });
-    if (now.has_filey) toggle("filey", "Filey", "Your PCs and links as actions, in its Actions.conf", now.filey, [this](bool on) { model_.set_filey(on); });
+    toggle("menu", "Beam in the right-click menu", "Your PCs and links, for files and folders", now.menu, [this](bool on) { model_.set_menu(on); });
 
     section("Received files");
     toggle("notify", "Notify when files arrive", "", now.notify, [this](bool on) { model_.set_notify(on); });

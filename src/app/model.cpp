@@ -9,7 +9,6 @@
 #include <thread>
 
 #include "folder_files.h"
-#include "menus.h"
 
 namespace beam {
 
@@ -77,6 +76,7 @@ bool Model::start(Config config, bool test, std::string& error) {
     announce();
     folders_changed();
     peers_changed();
+    update_menus();  // beam may have moved, or be a new version.
     return true;
 }
 
@@ -124,7 +124,7 @@ std::string Model::pair(const std::string& code, const std::string& name) {
     if (!key) return "That is not a beam code. It has 64 characters, 0-9 and a-f.";
     if (*key == config_->public_key()) return "That is this PC's own code. Use the code from the other PC.";
     if (label.empty()) return "Give the PC a name.";
-    // It becomes the name of a Send to entry.
+    // The same rule as for the names PCs announce.
     const auto file = safe_relative_path(label);
     if (!file || file->has_parent_path()) return "The name cannot contain \\ / : * ? \" < > |";
     config_->reload();
@@ -160,11 +160,8 @@ void Model::refresh() {
 }
 
 void Model::preferences_changed() {
-    std::error_code error;
     preferences = Preferences{.name = config_->name(), .folder = config_->folder(), .visible = config_->visible(),
-                              .notify = config_->notify(), .at_sign_in = at_sign_in_, .send_to = config_->send_to(),
-                              .filey = config_->filey(),
-                              .has_filey = std::filesystem::is_directory(menu_places(config_->home(), test_).filey, error)};
+                              .notify = config_->notify(), .at_sign_in = at_sign_in_, .menu = config_->menu()};
     changed();
 }
 
@@ -210,13 +207,8 @@ void Model::set_at_sign_in(bool on) {
     preferences_changed();
 }
 
-void Model::set_send_to(bool on) {
-    change([&](Config& config) { config.set_send_to(on); });
-    update_menus();
-}
-
-void Model::set_filey(bool on) {
-    change([&](Config& config) { config.set_filey(on); });
+void Model::set_menu(bool on) {
+    change([&](Config& config) { config.set_menu(on); });
     update_menus();
 }
 

@@ -178,16 +178,20 @@ void do_open_folder(const std::string& path) {
 }
 
 std::vector<std::string> choose(bool folder, void* owner) {
-    std::vector<std::string> paths;
     ComPtr<IFileOpenDialog> dialog;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.GetAddressOf())))) return paths;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.GetAddressOf())))) return {};
     DWORD options = 0;
     dialog->GetOptions(&options);
     dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | (folder ? FOS_PICKFOLDERS : FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST));
     ComPtr<IShellItemArray> items;
+    if (FAILED(dialog->Show(static_cast<HWND>(owner))) || FAILED(dialog->GetResults(items.GetAddressOf()))) return {};
+    return paths_of(items.Get());
+}
+
+std::vector<std::string> paths_of(IShellItemArray* items) {
+    std::vector<std::string> paths;
     DWORD count = 0;
-    if (FAILED(dialog->Show(static_cast<HWND>(owner))) || FAILED(dialog->GetResults(items.GetAddressOf())) || FAILED(items->GetCount(&count)))
-        return paths;
+    if (!items || FAILED(items->GetCount(&count))) return paths;
     for (DWORD i = 0; i < count; ++i) {
         ComPtr<IShellItem> item;
         wchar_t* text = nullptr;

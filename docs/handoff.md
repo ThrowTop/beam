@@ -6,7 +6,7 @@ ends: the present only, no history. Updated 2026-12-26.
 ## Where it stands
 
 - **Between the owner's PCs:** pairing (nearby with a compared number, or by code), sending files and
-  folders, resuming, progress, tray icon, Send to menu. In daily use on the PC and the laptop.
+  folders, resuming, progress, tray icon, right-click menu. In daily use on the PC and the laptop.
 - **Links for anyone:** built in the window and as `beam link`. The page is live. It links
   to the Windows app and says that beam is P2P and shows IP addresses, which the owner accepts. All six checks of `tests/link_test.mjs` passed against the new page.
 - **Shared folders:** in the window ("Shared folders": share, copy code, join, switch, sync now, new code, remove) and
@@ -15,7 +15,7 @@ ends: the present only, no history. Updated 2026-12-26.
   them with a new code; a file another program holds open is tried again at the next change, sync or reconnect; at most
   32 readers and 500,000 files. Nobody outside has audited it.
 - **The network library** no longer answers probes without end. Two PCs that both listen kept each other at full load
-  that way, and anybody could start it with one forged packet. v0.1.0 has this fault.
+  that way, and anybody could start it with one forged packet. v0.1.0 has this fault, v0.1.1 not.
 - **Choosing files and folders** works in both cards.
 - **The app** is plain Win32 (owner). Idle in the background it takes about 7 MB, 4 to 8 threads
   and at most a few wakeups a second. After the window was opened once, 12 to 16 MB stay. It has fonts for Windows 10,
@@ -23,15 +23,13 @@ ends: the present only, no history. Updated 2026-12-26.
 - **Drag and drop** anywhere on the window: all cards light up, the nearest one takes the files, and their
   picture stays beside the pointer with "Send to laptop". On Settings it goes to the cards first.
 - **Settings** (gear, tray menu): a default receive folder and one per paired PC, this PC's name,
-  notifications, start at sign-in, hiding from the local network, and entries in Explorer's Send to and in
-  Filey's menus. The Filey entries are lines in its `Actions.conf`, set and removed by the switch. A
-  hidden PC neither searches nor announces itself, and "Add a PC" then opens the code form.
+  notifications, start at sign-in, hiding from the local network, and the
+  right-click menu. A hidden PC neither searches nor announces itself, and "Add a PC" then opens the code form.
 - **Icon:** the window's light from above, orange on near-black, past the bottom edge, in a fine gradient; picked by the
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
-  soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures. v0.1.0 on
-  GitHub has the old blue one.
-- **Public:** `ThrowTop/beam`, MIT, with v0.1.0, not signed. beam does not update itself.
-- **Installed:** both PCs run the build with shared folders. The PC has the Filey entries on.
+  soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
+- **Public:** `ThrowTop/beam`, MIT, with v0.1.1, not signed. beam does not update itself.
+- **Installed:** both PCs run v0.1.1.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
 - **A link between two networks** works: from the PC at home to Safari on an iPhone on 5G, 7 MB/s. The owner
@@ -44,7 +42,7 @@ ends: the present only, no history. Updated 2026-12-26.
 - beam between two PCs on different networks after pairing. Two mobile networks, where it may well fail.
 - A finished download in Safari: whether the files reach the Files app. Links in Firefox.
 - In the app: the file and folder dialogs, "Received files" and "Show", pairing by code, the start at sign-in
-  switch, a notification on screen and a click on it, the entries clicked in the real Filey and Explorer.
+  switch, a notification on screen and a click on it, the menu clicked by hand in the real Filey and Explorer (its test asks Windows for the same menu).
 - The window has no screen reader support. Keyboard use works.
 
 ## Next

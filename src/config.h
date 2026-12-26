@@ -58,8 +58,7 @@ public:
     std::string name() const;  // This PC, as others on the network see it.
     bool visible() const { return visible_; }
     bool notify() const { return notify_; }
-    bool send_to() const { return send_to_; }  // Entries in Explorer's Send to menu
-    bool filey() const { return filey_; }      // Entries in Filey's menus
+    bool menu() const { return menu_; }  // beam in the right-click menu of files and folders
     const std::vector<Peer>& peers() const { return peers_; }
 
     std::vector<SharedFolder> folders;
@@ -76,8 +75,7 @@ public:
     bool set_name(const std::string& name);
     void set_visible(bool visible) { visible_ = visible; }
     void set_notify(bool notify) { notify_ = notify; }
-    void set_send_to(bool on) { send_to_ = on; }
-    void set_filey(bool on) { filey_ = on; }
+    void set_menu(bool on) { menu_ = on; }
     void pair(Peer peer);  // Replaces a peer with the same key, whose folder it keeps, or the same name.
     bool unpair(std::string_view name);
     bool save() const;
@@ -89,8 +87,7 @@ private:
     std::string name_;  // Empty: the computer's name.
     bool visible_ = true;
     bool notify_ = true;
-    bool send_to_ = true;
-    bool filey_ = false;
+    bool menu_ = true;
     std::vector<Peer> peers_;
     Key seed_{};
     Key public_key_{};

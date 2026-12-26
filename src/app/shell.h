@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+struct IShellItemArray;
+
 namespace beam::shell {
 
 // What another start hands to the running app.
@@ -44,6 +46,8 @@ std::vector<std::string> choose(bool folder, void* owner);  // Files or one fold
 // Moves files to the Recycle Bin in another process, and waits for it. `list`: a file for their names, which must not exist.
 bool recycle_elsewhere(const std::vector<std::filesystem::path>& paths, const std::filesystem::path& list);
 void do_recycle(const std::string& list);
+
+std::vector<std::string> paths_of(IShellItemArray* items);
 
 void open_folder(const std::string& path);
 void show_in_folder(const std::string& path);

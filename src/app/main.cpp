@@ -2,6 +2,7 @@
 //
 //   beam-app [--home <folder>] [--background] [--send <name> <path>... | --link <path>...]
 //
+// Windows starts it as "beam-app --verb" for a click in the right-click menu (menus.h).
 // It also starts itself for work that loads Explorer's libraries, which must not stay in memory:
 // --menus, --open <folder>, --recycle <list> and --choose.
 
@@ -9,6 +10,7 @@
 
 #include <ole2.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 
@@ -22,17 +24,14 @@ using shell::Request;
 
 namespace {
 
-// Two at once must not leave the older one's entries.
+// Two at once must not mix their entries.
 void write_menus(const std::filesystem::path& home, bool test) {
     const HANDLE turn = CreateMutexW(nullptr, FALSE, L"Local\\beam-menus");
     WaitForSingleObject(turn, 10000);
     std::string error;
     if (const auto config = Config::open(home, error)) {
-        std::vector<std::string> names;
-        for (const Peer& peer : config->peers()) names.push_back(peer.name);
-        const MenuPlaces places = menu_places(home, test);
-        update_send_to(places.send_to, shell::program(), names, config->send_to());
-        update_filey(places.filey, shell::program(), names, config->filey());
+        update_menu(shell::program(), config->peers(), config->menu(), test ? home : std::filesystem::path());
+        if (!test) remove_old_menus();
     }
     ReleaseMutex(turn);
 }
@@ -42,7 +41,7 @@ void write_menus(const std::filesystem::path& home, bool test) {
 int main() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::filesystem::path home = default_home();
-    bool test = false, background = false;
+    bool test = false, background = false, clicked = false;
     Request request;
     const std::vector<std::string> arguments = shell::arguments();
     const auto rest = [&](size_t i) { return std::vector<std::string>(arguments.begin() + long(i), arguments.end()); };
@@ -54,6 +53,8 @@ int main() {
             test = true;
         } else if (arguments[i] == "--background") {
             background = true;
+        } else if (arguments[i] == "--verb") {
+            clicked = true;
         } else if (arguments[i] == "--link") {
             request = {Request::Kind::Link, "", rest(i + 1)};
             break;
@@ -85,6 +86,18 @@ int main() {
         return 1;
     }
     const std::string name = to_code(config->public_key()).substr(0, 16);
+    if (clicked) {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+        const std::optional<Request> click = take_click(test);
+        CoUninitialize();
+        if (!click) return 0;
+        request = *click;
+        if (request.kind == Request::Kind::Send) {
+            const auto peer = std::ranges::find_if(config->peers(), [&](const Peer& one) { return to_code(one.key).starts_with(request.peer); });
+            if (peer == config->peers().end()) return 0;  // Removed since.
+            request.peer = peer->name;
+        }
+    }
     if (!choose.empty()) {
         if (FAILED(OleInitialize(nullptr))) return 1;
         request.paths = shell::choose(choose == "folder", owner);
