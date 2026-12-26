@@ -43,9 +43,11 @@ struct NodeOptions {
     Key seed{};
     bool receive = false;
     bool keep_trying = false;  // Sending: wait for a PC that is offline instead of giving up.
-    // These three are called on the network thread. `folder`: where files from this PC go.
+    uint16_t ssh_port = 22;    // A test has its own.
+    // These four are called on the network thread. `folder`: where files from this PC go.
     std::function<std::filesystem::path(const Key&)> folder;
     std::function<bool(const Key&)> is_paired;
+    std::function<bool(const Key&)> may_use_ssh;  // Empty: nobody
     std::function<void(const Event&)> on_event;
     std::function<void(const FolderState&)> on_folder;
     // Moves files to the Recycle Bin and waits for it. Called on worker threads.

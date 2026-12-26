@@ -15,7 +15,7 @@
 
 namespace beam {
 
-// `test_home`: a test. The item is then only on files whose name ends in .beam-test.
+// `test_home`: a test. The item is then called "Beam test" and only on files whose name ends in .beam-test.
 bool update_menu(const std::wstring& program, const std::vector<Peer>& peers, bool on, const std::filesystem::path& test_home = {});
 
 // What was clicked. Its `peer` is the start of a PC's code, or empty for a link. Needs CoInitializeEx.

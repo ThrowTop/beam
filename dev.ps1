@@ -37,6 +37,14 @@ function Start-FolderTests([string]$Build) {
     }
 }
 
+function Start-TunnelTest([string]$Build) {
+    Start-ThreadJob {
+        $lines = & "$using:Build/beam-tunnel-test.exe"
+        if ($LASTEXITCODE -ne 0) { $lines; throw 'beam-tunnel-test failed.' }
+        $lines[-1]
+    }
+}
+
 Push-Location $PSScriptRoot
 try {
     if ($Task -eq 'deps') {
@@ -60,17 +68,18 @@ try {
     if ($Task -eq 'fuzz') {
         $build = Join-Path $PSScriptRoot 'build/checked'
         if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'checked') }
-        Invoke-Checked cmake @('--build', '--preset', 'checked', '--target', 'beam-tests', 'beam-folder-test', 'beam-fuzz')
+        Invoke-Checked cmake @('--build', '--preset', 'checked', '--target', 'beam-tests', 'beam-folder-test', 'beam-tunnel-test', 'beam-fuzz')
         Copy-Item (Join-Path (& clang -print-resource-dir) 'lib/windows/clang_rt.asan_dynamic-x86_64.dll') $build
         New-Item -ItemType Directory -Force "$build/corpus" | Out-Null  # Kept: every run starts from what the last ones found.
         $folders = Start-FolderTests $build
         $quick = Start-ThreadJob { & "$using:build/beam-tests.exe"; if ($LASTEXITCODE -ne 0) { throw 'beam-tests failed.' } }
+        $tunnel = Start-TunnelTest $build
         try { Invoke-Checked "$build/beam-fuzz.exe" @("$build/corpus", '-max_total_time=60', '-max_len=2000', '-verbosity=0', "-artifact_prefix=$build/") }
-        finally { @($quick) + $folders | Receive-Job -Wait -AutoRemoveJob }
+        finally { @($quick, $tunnel) + $folders | Receive-Job -Wait -AutoRemoveJob }
         return
     }
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
-    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test' } else { 'beam', 'beam-app' }
+    $targets = if ($Task -eq 'test') { 'beam', 'beam-app', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test', 'beam-tunnel-test' } else { 'beam', 'beam-app' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)
     if ($Task -eq 'test') {
         # They do not depend on each other, so they run together.
@@ -85,13 +94,14 @@ try {
             if ($failed) { $lines; throw 'beam-menu-test failed.' }
             'right-click menu: passed'
         }
+        $tunnel = Start-TunnelTest $build
         $folders = Start-FolderTests $build
         $work = Join-Path ([IO.Path]::GetTempPath()) "beam-test-$PID"
         New-Item -ItemType Directory $work | Out-Null
         try { Invoke-Checked python @('-I', '-X', 'utf8', 'tests/transfer_test.py', "$build/beam.exe", $work, "$SpeedMB") }
         finally {
             Remove-Item -Recurse -Force $work
-            @($quick, $found, $menu) + $folders | Receive-Job -Wait -AutoRemoveJob
+            @($quick, $found, $menu, $tunnel) + $folders | Receive-Job -Wait -AutoRemoveJob
         }
     }
 } finally { Pop-Location }

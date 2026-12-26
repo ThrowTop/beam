@@ -19,6 +19,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   minutes and strangers' lookups wake it 70 times a second. Measure idle use after 25 minutes too.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `folders` (shared folders: watching,
   serving and copying), `folder_files` (their names, lists and moves on disk), `wire` (reading and writing messages),
+  `tunnel` (carries `ssh` to a paired PC),
   `background` (work on a thread that ends right after), `files` (disk and names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
   transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
   (links for browsers, over WebRTC), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
@@ -54,6 +55,10 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   `name_key`, and open or move files only through `open_inside` and `put_in_place`. Sizes and counts have limits. No raw
   owning pointers except for libuv's own handles, no pointer arithmetic, no view that outlives a callback. A change here
   runs `dev.ps1 -Task fuzz` too (AddressSanitizer, a fuzzer, hostile PCs) and gets a test with a PC that misbehaves.
+- beam has no remote access of its own (owner: that would need years of security work): `tunnel` only carries the bytes of an `ssh`
+  program to port 22 of a paired PC's own SSH server, if that PC allowed it for this one. No commands, no other port or host.
+- `hyperdht_stream_pause` does not hold the sender back, and ends the stream after a while. Whatever is slower than the
+  network needs its own count of taken bytes, as in `tunnel`.
 - Never use libuv's thread pool (`uv_queue_work`, `uv_fs_*` with a callback): its threads never end and take 32 MB.
 - The other end of a link is the page in `C:\custom\code\site\throwtop.github.io` (throwtop.dev/beam),
   and its signalling a free Cloudflare Worker, `beam-signal`. Installed copies of beam outlive a page

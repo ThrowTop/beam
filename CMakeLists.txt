@@ -59,7 +59,7 @@ block()
 endblock()
 
 # Everything but the interface: the command line, the app and the tests use it.
-add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/web_link.cpp src/transfers.cpp)
+add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp)
 target_compile_features(beam_core PUBLIC cxx_std_23)
 target_include_directories(beam_core PUBLIC src)
 target_compile_definitions(beam_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -104,6 +104,8 @@ target_link_libraries(beam-menu-test PRIVATE beam_core shell32 ole32 advapi32 us
 target_link_options(beam-menu-test PRIVATE -municode)
 add_executable(beam-discovery-test EXCLUDE_FROM_ALL tests/discovery_test.cpp)
 target_link_libraries(beam-discovery-test PRIVATE beam_core hyperdht)
+add_executable(beam-tunnel-test EXCLUDE_FROM_ALL tests/tunnel_test.cpp)
+target_link_libraries(beam-tunnel-test PRIVATE beam_core ws2_32)
 add_executable(beam-folder-test EXCLUDE_FROM_ALL tests/folder_test.cpp)
 target_link_libraries(beam-folder-test PRIVATE beam_core)
 if(BEAM_CHECKED)

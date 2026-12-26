@@ -121,7 +121,7 @@ std::string without_beam_lines(std::string actions) {
 bool update_menu(const std::wstring& program, const std::vector<Peer>& peers, bool on, const fs::path& test_home) {
     const bool test = !test_home.empty();
     const std::wstring classes = L"Software\\Classes\\", id = text_of(test ? kTestClick : kClick), server = classes + L"CLSID\\" + id;
-    const std::wstring menu = classes + (test ? L"SystemFileAssociations\\.beam-test" : L"AllFilesystemObjects") + L"\\shell\\beam";
+    const std::wstring menu = classes + (test ? L"SystemFileAssociations\\.beam-test\\shell\\beam-test" : L"AllFilesystemObjects\\shell\\beam");
     const auto remove = [](const std::wstring& key) {
         const LSTATUS result = RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
         return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
@@ -131,7 +131,7 @@ bool update_menu(const std::wstring& program, const std::vector<Peer>& peers, bo
 
     const std::wstring home = test ? L" --home \"" + test_home.native() + L"\"" : L"";
     bool ok = set(server, nullptr, L"beam") && set(server + L"\\LocalServer32", nullptr, L"\"" + program + L"\"" + home + L" --verb");
-    ok = ok && set(menu, L"MUIVerb", L"Beam") && set(menu, L"Icon", L"\"" + program + L"\"") && set(menu, L"SubCommands", L"") &&
+    ok = ok && set(menu, L"MUIVerb", test ? L"Beam test" : L"Beam") && set(menu, L"Icon", L"\"" + program + L"\"") && set(menu, L"SubCommands", L"") &&
          set(menu, L"MultiSelectModel", L"Player");
     const auto add = [&](const std::wstring& name, const std::wstring& text) {
         const std::wstring key = menu + L"\\shell\\" + name;

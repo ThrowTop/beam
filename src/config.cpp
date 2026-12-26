@@ -173,7 +173,7 @@ std::optional<Config> Config::open(fs::path home, std::string& error) {
 
 // Lines of "folder <path>", "name <name>", "hidden", "silent", "no-menu",
 // "peer <code> <name>" and, after its peer,
-// "peer-folder <code> <path>".
+// "peer-folder <code> <path>" and "peer-ssh <code>".
 // Shared folders: "share <on|off> <number> <path>", and copies: "copy <on|off> <code>|<path>".
 void Config::reload() {
     folder_ = default_folder();
@@ -195,6 +195,8 @@ void Config::reload() {
             if (const auto key = from_code(line.substr(5, 64))) peers_.push_back({*key, std::string(line.substr(70))});
         } else if (line.starts_with("peer-folder ") && line.size() > 77 && line[76] == ' ') {
             if (const auto key = from_code(line.substr(12, 64))) set_folder_for(*key, to_wide(line.substr(77)));
+        } else if (line.starts_with("peer-ssh ")) {
+            if (const auto key = from_code(line.substr(9))) set_ssh(*key, true);
         } else if (line.starts_with("share on ") || line.starts_with("share off ")) {
             const bool on = line[7] == 'n';
             line.remove_prefix(on ? 9 : 10);
@@ -234,6 +236,7 @@ bool Config::save() const {
     for (const Peer& peer : peers_) {
         text += "peer " + to_code(peer.key) + " " + peer.name + "\n";
         if (!peer.folder.empty()) text += "peer-folder " + to_code(peer.key) + " " + to_utf8(peer.folder.native()) + "\n";
+        if (peer.ssh) text += "peer-ssh " + to_code(peer.key) + "\n";
     }
     for (const SharedFolder& one : folders) {
         const std::string on = one.on ? " on " : " off ", path = to_utf8(one.path.native());
@@ -255,6 +258,11 @@ const fs::path& Config::folder_for(const Key& key) const {
     return peer && !peer->folder.empty() ? peer->folder : folder_;
 }
 
+void Config::set_ssh(const Key& key, bool on) {
+    const auto it = std::ranges::find(peers_, key, &Peer::key);
+    if (it != peers_.end()) it->ssh = on;
+}
+
 void Config::set_folder_for(const Key& key, fs::path folder) {
     const auto it = std::ranges::find(peers_, key, &Peer::key);
     if (it != peers_.end()) it->folder = std::move(folder);
@@ -273,7 +281,10 @@ const Peer* Config::find(const Key& key) const {
 }
 
 void Config::pair(Peer peer) {
-    if (const Peer* known = find(peer.key); known && peer.folder.empty()) peer.folder = known->folder;
+    if (const Peer* known = find(peer.key)) {
+        if (peer.folder.empty()) peer.folder = known->folder;
+        peer.ssh = known->ssh;
+    }
     std::erase_if(peers_, [&](const Peer& other) {
         return other.key == peer.key || _stricmp(other.name.c_str(), peer.name.c_str()) == 0;
     });

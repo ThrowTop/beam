@@ -39,7 +39,7 @@ std::wstring text_at(HMENU menu, int i) {
     return text;
 }
 
-void open_menu(Menu& menu, const std::vector<std::filesystem::path>& files) {
+void open_menu(Menu& menu, const std::vector<std::filesystem::path>& files, const wchar_t* name = L"Beam test") {
     std::vector<PIDLIST_ABSOLUTE> ids;
     for (const auto& file : files) ids.push_back(ILCreateFromPathW(file.c_str()));
     ComPtr<IShellItemArray> array;
@@ -50,7 +50,7 @@ void open_menu(Menu& menu, const std::vector<std::filesystem::path>& files) {
     menu.menu->QueryContextMenu(menu.items, 0, 1, 0x7fff, CMF_NORMAL);
     for (int i = 0; i < GetMenuItemCount(menu.items); ++i) {
         const HMENU inner = GetSubMenu(menu.items, i);
-        if (!inner || text_at(menu.items, i) != L"Beam") continue;
+        if (!inner || text_at(menu.items, i) != name) continue;
         ++menu.found;
         ComPtr<IContextMenu2> two;
         if (SUCCEEDED(menu.menu.As(&two))) two->HandleMenuMsg(WM_INITMENUPOPUP, WPARAM(inner), MAKELPARAM(i, FALSE));
@@ -65,7 +65,7 @@ int wmain(int count, wchar_t** arguments) {
     if (count < 3 || FAILED(OleInitialize(nullptr))) return 2;
     if (std::wstring_view(arguments[1]) == L"--show") {
         Menu menu;
-        open_menu(menu, {arguments + 2, arguments + count});
+        open_menu(menu, {arguments + 2, arguments + count}, L"Beam");
         std::printf("%d item(s) called Beam\n", menu.found);
         for (const auto& [text, id] : menu.beam) std::printf("    %ls\n", text.c_str());
         std::fflush(stdout);
@@ -110,7 +110,7 @@ int wmain(int count, wchar_t** arguments) {
     {
         Menu menu;
         open_menu(menu, files);
-        check(menu.found == 1, "one item called Beam");
+        check(menu.found == 1, "one item called Beam test");
         check(menu.beam.size() == 3 && menu.beam[0].first == L"laptop" && menu.beam[1].first == L"R&&D" && menu.beam[2].first == L"Anyone, with a link",
               "in it, both PCs and a link");
         for (size_t i = 0; i < menu.beam.size(); ++i) {

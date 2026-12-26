@@ -95,6 +95,7 @@ public:
     void set_notify(bool on);
     void set_at_sign_in(bool on);
     void set_menu(bool on);
+    void set_ssh(const Key& peer, bool on);  // Whether it may use this PC's SSH server
 
     void send(const Key& peer, std::vector<std::string> paths);
     void share(std::vector<std::string> paths);  // Makes a link and copies it.

@@ -12,6 +12,7 @@
 
 #include "background.h"
 #include "folders.h"
+#include "tunnel.h"
 #include "wire.h"
 
 namespace beam {
@@ -36,12 +37,14 @@ enum class Type : uint8_t {
     End = 7,
     Stored = 8,
     Cancel = 9,  // the sender gives up on this file; answered with Refuse
+    Tunnel = 10,  // instead of the first Offer: the rest of this connection is for tunnel.h
 };
 
 constexpr size_t kChunk = 64 * 1024;
 constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libudx's 4 MiB window.
 constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
 constexpr uint64_t kMaxRetryDelay = 15000;
+constexpr size_t kMaxTunnels = 32;
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
 
 struct Retry;
@@ -83,6 +86,7 @@ struct Link : std::enable_shared_from_this<Link> {
     enum class State { Idle, Offered, Hashing, WaitingForBegin, Moving, Ending } state = State::Idle;
     size_t in_flight = 0;
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
+    std::unique_ptr<beam::Tunnel> tunnel;
 };
 
 const char* connect_error_text(int error) {
@@ -321,7 +325,8 @@ struct Node::Impl {
             },
             [](const uint8_t* bytes, size_t size, void* data) {
                 const auto link = static_cast<Link*>(data)->shared_from_this();
-                if (link->state != Link::State::Ending) link->node->on_message(*link, bytes, size);
+                if (link->tunnel) link->tunnel->on_message({bytes, size});
+                else if (link->state != Link::State::Ending) link->node->on_message(*link, bytes, size);
             },
             [](void* data) {
                 const auto link = static_cast<Link*>(data)->shared_from_this();
@@ -337,6 +342,7 @@ struct Node::Impl {
     void on_closed(const std::shared_ptr<Link>& link) {
         link->stream = nullptr;
         link->file.close();
+        if (link->tunnel) link->tunnel->closed();
         std::erase(links, link);
         if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle)
             emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
@@ -509,8 +515,24 @@ struct Node::Impl {
 
     // Receiving
 
+    bool open_tunnel(Link& link, Reader& reader) {
+        const uint8_t version = reader.u8();
+        if (link.state != Link::State::Idle || !link.name.empty() || version != kTunnelVersion || !reader.complete()) return false;
+        const size_t open = size_t(std::ranges::count_if(links, [](const auto& other) { return other->tunnel != nullptr; }));
+        link.state = Link::State::Ending;  // No files on this one.
+        if (options.may_use_ssh && options.may_use_ssh(link.peer) && open < kMaxTunnels) {
+            link.tunnel = beam::Tunnel::to_port(&loop, link.stream, options.ssh_port);
+            return true;
+        }
+        write(link, Writer(TunnelType::Refused).text(open < kMaxTunnels ? "that PC does not let this one use SSH" : "too many SSH connections"));
+        hyperdht_stream_close(link.stream);
+        return true;
+    }
+
     bool on_request(Link& link, Type type, Reader& reader) {
         switch (type) {
+            case Type::Tunnel:
+                return open_tunnel(link, reader);
             case Type::Offer: {
                 if (link.state != Link::State::Idle) return false;
                 const uint8_t version = reader.u8();

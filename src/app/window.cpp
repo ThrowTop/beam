@@ -634,11 +634,12 @@ void Window::drop_card(const std::string& id, wchar_t icon, const std::string& t
         }, Look::Danger);
     } else {
         const std::string name = kind == shell::Request::Kind::Send ? title : "";
-        const auto items = [this, kind, name, id, peer = peer != nullptr] {
+        const auto items = [this, kind, name, id, peer = peer != nullptr, key = peer ? peer->key : Key{}, ssh = peer && peer->ssh] {
             std::vector<MenuItem> list = {{L"Files…", [this, kind, name] { model_.choose(kind, name, false, window_); }},
                                           {L"Folder…", [this, kind, name] { model_.choose(kind, name, true, window_); }}};
             if (peer) {
                 list.push_back({});
+                list.push_back({L"Let it use SSH here", [this, key, ssh] { model_.set_ssh(key, !ssh); }, ssh});
                 list.push_back({L"Remove this PC…", [this, id] {
                     confirming_ = id;
                     refresh();

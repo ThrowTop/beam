@@ -51,6 +51,7 @@ int main() {
         config->set_visible(false);
         config->set_notify(false);
         config->set_menu(false);
+        config->set_ssh(other, true);
         config->pair({key, "new name"});
         const std::array<uint8_t, 16> number{1, 2, 3};
         const beam::FolderCode code = config->code_for(number, L"D:/my photos");
@@ -65,6 +66,9 @@ int main() {
         check(again && again->folder_for(key) == L"D:/from laptop" && again->folder_for(other) == L"D:/all", "folders after a restart");
         check(again && again->folders == config->folders, "shared folders after a restart");
         check(again && again->peers() == config->peers(), "PCs after a restart");
+        check(again && !again->find(key)->ssh && again->find(other)->ssh, "only the allowed PC may use SSH");
+        config->pair({key, "desk"});
+        check(!config->find("desk")->ssh, "another PC with the same name may not");
     } else {
         check(false, error.c_str());
     }

@@ -16,6 +16,7 @@
 #include "discovery.h"
 #include "folder_files.h"
 #include "node.h"
+#include "tunnel.h"
 #include "web_link.h"
 
 using namespace beam;
@@ -35,6 +36,8 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam link <path>...           a link that downloads them in any browser, until Ctrl+C
   beam share <folder>           let others keep a read-only copy of a folder, until Ctrl+C
   beam copy <code> <folder>     keep a copy of a shared folder there, until Ctrl+C
+  beam allow-ssh <name> on|off  let that PC use this PC's SSH server
+  beam ssh-pipe <name>          for ssh: -o ProxyCommand="beam ssh-pipe <name>"
 
 Add --home <folder> first to use another settings folder.
 )";
@@ -155,6 +158,10 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     options.is_paired = [&config](const Key& key) {
         config.reload();
         return config.find(key) != nullptr;
+    };
+    options.may_use_ssh = [&config](const Key& key) {
+        const Peer* peer = config.find(key);
+        return peer && peer->ssh;
     };
     options.on_event = [&](const Event& event) {
         printer.show(event);
@@ -302,6 +309,20 @@ int run(std::vector<std::wstring> args) {
     if (command == "peers" && args.size() == 1) {
         for (const Peer& peer : config->peers()) std::printf("%s  %s\n", to_code(peer.key).c_str(), peer.name.c_str());
         return 0;
+    }
+    if (command == "allow-ssh" && args.size() == 3 && (args[2] == L"on" || args[2] == L"off")) {
+        const Peer* peer = config->find(to_utf8(args[1]));
+        if (!peer) return fail("no paired PC has that name");
+        config->set_ssh(peer->key, args[2] == L"on");
+        return config->save() ? 0 : fail("cannot save the settings");
+    }
+    if (command == "ssh-pipe" && args.size() == 2) {
+        const Peer* peer = config->find(to_utf8(args[1]));
+        if (!peer) return fail("no paired PC has that name");
+        const int result = ssh_pipe(config->seed(), peer->key, 0, 1, error);
+        if (!error.empty()) fail(peer->name + ": " + error);
+        std::fflush(stderr);
+        ExitProcess(UINT(result));
     }
     if (command == "folder" && args.size() <= 2) {
         if (args.size() == 2) {

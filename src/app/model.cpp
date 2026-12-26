@@ -44,6 +44,11 @@ bool Model::start(Config config, bool test, std::string& error) {
         network_config->reload();
         return network_config->folder_for(key);
     };
+    options.may_use_ssh = [network_config](const Key& key) {
+        network_config->reload();
+        const Peer* peer = network_config->find(key);
+        return peer && peer->ssh;
+    };
     options.on_event = [this, transfers](const Event& event) {
         if (event.kind == Event::Kind::Listening) shell::post([this] {
             reachable = true;
@@ -75,8 +80,7 @@ bool Model::start(Config config, bool test, std::string& error) {
     preferences_changed();
     announce();
     folders_changed();
-    peers_changed();
-    update_menus();  // beam may have moved, or be a new version.
+    peers_changed();  // And writes the menu: beam may have moved, or be a new version.
     return true;
 }
 
@@ -188,6 +192,10 @@ void Model::set_folder(std::filesystem::path folder) {
 
 void Model::set_peer_folder(const Key& peer, std::filesystem::path folder) {
     change([&](Config& config) { config.set_folder_for(peer, folder); });
+}
+
+void Model::set_ssh(const Key& peer, bool on) {
+    change([&](Config& config) { config.set_ssh(peer, on); });
 }
 
 void Model::set_visible(bool on) {
