@@ -58,8 +58,10 @@ block()
     target_compile_options(usrsctp PRIVATE -w)
 endblock()
 
+add_compile_definitions(BEAM_VERSION="${PROJECT_VERSION}")
+
 # Everything but the interface: the command line, the app and the tests use it.
-add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp)
+add_library(beam_core STATIC src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp src/update.cpp)
 target_compile_features(beam_core PUBLIC cxx_std_23)
 target_include_directories(beam_core PUBLIC src)
 target_compile_definitions(beam_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -77,8 +79,6 @@ target_compile_options(beam-app PRIVATE -Wall -Wextra)
 target_link_libraries(beam-app PRIVATE beam_core shell32 ole32 advapi32 gdi32 user32 dwmapi uxtheme uuid)
 target_link_options(beam-app PRIVATE -Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup)
 
-set_source_files_properties(src/app/install.cpp PROPERTIES COMPILE_DEFINITIONS "BEAM_VERSION=L\"${PROJECT_VERSION}\"")
-
 # The icon of both programs.
 set(BEAM_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/beam.ico")
 if(EXISTS "${BEAM_ICON}")
@@ -95,6 +95,9 @@ FILEVERSION ${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_
     target_sources(beam-app PRIVATE "${CMAKE_BINARY_DIR}/generated/beam.rc" "${CMAKE_BINARY_DIR}/generated/font.rc")
 endif()
 
+add_executable(beam-sign EXCLUDE_FROM_ALL tools/sign.cpp)
+target_link_libraries(beam-sign PRIVATE beam_core)
+target_link_options(beam-sign PRIVATE -municode)
 add_executable(beam-drag EXCLUDE_FROM_ALL tests/drag.cpp)
 target_compile_features(beam-drag PRIVATE cxx_std_23)
 target_link_libraries(beam-drag PRIVATE shell32 ole32 user32 uuid)

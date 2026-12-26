@@ -23,6 +23,7 @@ struct Request {
         ShareFolder,
         CopyFolder,  // peer: the code of the shared folder; the path: where its folder goes
         Quit,
+        Updated,  // An update ended. peer: the version in beam's folder; the path: what went wrong
     } kind = Kind::Show;
     std::string peer;
     std::vector<std::string> paths;  // UTF-8

@@ -4,7 +4,7 @@
 //
 // Windows starts it as "beam-app --verb" for a click in the right-click menu (menus.h).
 // It also starts itself for work that loads Explorer's libraries, which must not stay in memory:
-// --menus, --open <folder>, --recycle <list> and --choose.
+// --menus, --open <folder>, --recycle <list>, --choose and --update.
 //
 // "beam-app --register" puts it into the Start menu and the list of installed apps, "--register off" takes it out. Uninstalling it there starts
 // "beam-app --unregister", which takes everything of beam out of Windows.
@@ -21,6 +21,7 @@
 #include "menus.h"
 #include "model.h"
 #include "tray.h"
+#include "update.h"
 #include "window.h"
 
 using namespace beam;
@@ -37,6 +38,7 @@ void write_menus(const std::filesystem::path& home, bool test) {
         update_menu(shell::program(), config->peers(), config->menu(), test ? home : std::filesystem::path());
         if (!test) remove_old_menus();
     }
+    remove_old_programs(std::filesystem::path(shell::program()).parent_path());
     // beam may have moved, or be a new version.
     const std::filesystem::path test_home = test ? home : std::filesystem::path();
     if (is_registered(test_home)) set_registered(shell::program(), true, test_home);
@@ -96,6 +98,17 @@ int main() {
             break;
         } else if (arguments[i] == "--recycle" && i + 1 < arguments.size()) {
             shell::do_recycle(arguments[i + 1]);
+            return 0;
+        } else if (arguments[i] == "--update") {
+            std::string error;
+            const auto config = Config::open(home, error);
+            if (!config) return 1;
+            // A test takes releases from its own folder. They need the same signature.
+            const UpdateResult result = update(std::filesystem::path(shell::program()).parent_path(), BEAM_VERSION,
+                                               update_source(test ? home / L"releases" : std::filesystem::path()));
+            Request done{Request::Kind::Updated, result.version, {}};
+            if (!result.problem.empty()) done.paths.push_back(result.problem);
+            shell::hand_over(to_code(config->public_key()).substr(0, 16), done);
             return 0;
         } else if (arguments[i] == "--register" || arguments[i] == "--unregister") {
             if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
@@ -181,6 +194,7 @@ int main() {
     }
     const auto take = [&](const Request& next) {
         if (next.kind == Request::Kind::Quit) return PostQuitMessage(0);
+        if (next.kind == Request::Kind::Updated) return model.updated(next.peer, next.paths.empty() ? "" : next.paths.front());
         if (next.kind != Request::Kind::Folder) window.show();
         model.handle(next);
     };
@@ -197,5 +211,6 @@ int main() {
     window.close();
     tray.reset();
     model.stop();
+    if (model.restart) shell::run_self(test ? std::vector<std::string>{"--home", to_utf8(home.native())} : std::vector<std::string>{});
     return 0;
 }

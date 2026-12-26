@@ -22,7 +22,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   `tunnel` (carries `ssh` to a paired PC),
   `background` (work on a thread that ends right after), `files` (disk and names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
   transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
-  (links for browsers, over WebRTC), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
+  (links for browsers, over WebRTC), `update` (new releases from GitHub), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
   helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
   `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (the right-click
   menu), `install` (Start menu, list of installed apps), `shell` (the rest of Windows).
@@ -33,6 +33,10 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   between beam's two comments, from 0.1.0, are beam's: `remove_old_filey` takes them out. Never touch the others.
 - beam stays in the folder it was unpacked to (no installer). `beam-app --unregister` takes everything of beam out of Windows, and is
   what the list of installed apps starts: whatever new thing beam puts into Windows must go there too.
+- Updates (owner): from the GitHub releases, optional, on by default. beam looks when it starts and when its window opens, at most once a day,
+  in a second `beam-app` (`--update`): no timer. It takes only what the release key signed; its public half is in `update.cpp`, the other never goes
+  into the repository. An old `beam-app` that still runs starts the new one as its helper, so the helper modes and the requests between two
+  `beam-app` (`shell::Request`) must keep working with the version before.
 - The icon is the window's light: orange, falling from the top edge of a near-black tile past its bottom, in a fine
   gradient from a hot middle to a clear edge (owner).
   `assets/icon.png` is it at 256 px, `assets/beam.ico` at all sizes; replace both together. They are drawn with an

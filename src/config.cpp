@@ -178,7 +178,7 @@ std::optional<Config> Config::open(fs::path home, std::string& error) {
 void Config::reload() {
     folder_ = default_folder();
     name_.clear();
-    visible_ = notify_ = menu_ = true;
+    visible_ = notify_ = menu_ = updates_ = true;
     bool send_to = true, filey = false;  // Version 0.1.0 had two menus.
     peers_.clear();
     folders.clear();
@@ -218,6 +218,8 @@ void Config::reload() {
             notify_ = false;
         } else if (line == "no-menu") {
             menu_ = false;
+        } else if (line == "no-updates") {
+            updates_ = false;
         } else if (line == "no-send-to") {
             send_to = false;
         } else if (line == "filey") {
@@ -233,6 +235,7 @@ bool Config::save() const {
     if (!visible_) text += "hidden\n";
     if (!notify_) text += "silent\n";
     if (!menu_) text += "no-menu\n";
+    if (!updates_) text += "no-updates\n";
     for (const Peer& peer : peers_) {
         text += "peer " + to_code(peer.key) + " " + peer.name + "\n";
         if (!peer.folder.empty()) text += "peer-folder " + to_code(peer.key) + " " + to_utf8(peer.folder.native()) + "\n";

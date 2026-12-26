@@ -83,6 +83,7 @@ private:
     void folder_section();
     void folder_row(const FolderRow& row);
     void transfer_row(const TransferRow& row);
+    void update_card();
     void draw_switch(Rect track, bool on);
     void toggle(const std::string& id, const std::string& title, const std::string& detail, bool on, std::function<void(bool)> set);
     void folder_row(const std::string& id, const std::string& title, const Peer* peer, const std::filesystem::path& folder);

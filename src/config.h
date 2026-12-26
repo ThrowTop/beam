@@ -59,6 +59,7 @@ public:
     std::string name() const;  // This PC, as others on the network see it.
     bool visible() const { return visible_; }
     bool notify() const { return notify_; }
+    bool updates() const { return updates_; }  // beam updates itself
     bool menu() const { return menu_; }  // beam in the right-click menu of files and folders
     const std::vector<Peer>& peers() const { return peers_; }
 
@@ -78,6 +79,7 @@ public:
     void set_visible(bool visible) { visible_ = visible; }
     void set_notify(bool notify) { notify_ = notify; }
     void set_menu(bool on) { menu_ = on; }
+    void set_updates(bool on) { updates_ = on; }
     void pair(Peer peer);  // Replaces a peer with the same key, whose folder it keeps, or the same name.
     bool unpair(std::string_view name);
     bool save() const;
@@ -90,6 +92,7 @@ private:
     bool visible_ = true;
     bool notify_ = true;
     bool menu_ = true;
+    bool updates_ = true;
     std::vector<Peer> peers_;
     Key seed_{};
     Key public_key_{};

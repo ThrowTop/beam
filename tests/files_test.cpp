@@ -6,6 +6,8 @@
 #include <ole2.h>
 #include <shlobj.h>
 
+#include <sodium.h>
+
 #include <cstdio>
 
 #include "app/drop.h"
@@ -14,6 +16,7 @@
 #include "discovery.h"
 #include "files.h"
 #include "folder_files.h"
+#include "update.h"
 
 int main() {
     int failures = 0;
@@ -51,6 +54,7 @@ int main() {
         config->set_visible(false);
         config->set_notify(false);
         config->set_menu(false);
+        config->set_updates(false);
         config->set_ssh(other, true);
         config->pair({key, "new name"});
         const std::array<uint8_t, 16> number{1, 2, 3};
@@ -62,7 +66,7 @@ int main() {
         config->folders = {{true, true, number, code, L"D:/my photos"}, {false, false, {}, code, L"D:/copy | of it"}};
         check(config->save(), "save");
         const auto again = beam::Config::open(home, error);
-        check(again && again->name() == "b\xc3\xa5t" && !again->visible() && !again->notify() && !again->menu(), "settings after a restart");
+        check(again && again->name() == "b\xc3\xa5t" && !again->visible() && !again->notify() && !again->menu() && !again->updates(), "settings after a restart");
         check(again && again->folder_for(key) == L"D:/from laptop" && again->folder_for(other) == L"D:/all", "folders after a restart");
         check(again && again->folders == config->folders, "shared folders after a restart");
         check(again && again->peers() == config->peers(), "PCs after a restart");
@@ -132,6 +136,84 @@ int main() {
         OleUninitialize();
     } else {
         check(false, "OLE");
+    }
+    {
+        // Updates, from a folder and with a key of its own.
+        const auto place = home / L"releases", folder = home / L"program", parts = home / L"parts";
+        for (const auto& one : {place, folder, parts}) std::filesystem::create_directories(one);
+        beam::Key release_key;
+        std::array<uint8_t, crypto_sign_SECRETKEYBYTES> secret;
+        crypto_sign_keypair(release_key.data(), secret.data());
+        const auto sign = [&](const std::string& line) {
+            std::array<uint8_t, crypto_sign_BYTES> signature;
+            crypto_sign_detached(signature.data(), nullptr, reinterpret_cast<const uint8_t*>(line.data()), line.size(), secret.data());
+            std::string hex(signature.size() * 2 + 1, '\0');
+            sodium_bin2hex(hex.data(), hex.size(), signature.data(), signature.size());
+            hex.back() = '\n';
+            return line + "\n" + hex;
+        };
+        const std::string zeros(64, '0');
+        check(beam::read_release(sign("beam-update 1.2.3 9 " + zeros), release_key).has_value(), "a signed release");
+        check(!beam::read_release(sign("beam-update 1.2.3 9 " + zeros), key), "a release signed by somebody else");
+        std::string changed = sign("beam-update 1.2.3 9 " + zeros);
+        changed[12] = '9';
+        check(!beam::read_release(changed, release_key), "a release changed after signing");
+        for (const char* line : {"", "beam-update", "beam-update 1.2 9 ", "beam-update 1.2.3.4 9 ", "beam-update 1.-2.3 9 ", "beam-update 1.2.3 -9 ",
+                                 "beam-update 1.2.3 99999999999999999999 ", "beam-update 1.2.3 999999999 ", "beam-update 1.2.3  ", "beam 1.2.3 9 "})
+            check(!beam::read_release(sign(line + zeros), release_key), line);
+        for (const char* text : {"", "\n", "beam-update 1.2.3 9", "beam-update 1.2.3 9\n12", "beam-update 1.2.3 9\nxx\n"})
+            check(!beam::read_release(text, release_key), "a release without a signature");
+
+        for (const wchar_t* file : {L"beam.exe", L"beam-app.exe", L"LICENSES.txt"}) {
+            beam::write_all(parts / file, "new");
+            beam::write_all(folder / file, "old");
+        }
+        const std::wstring zip = (place / L"beam-1.2.3-windows-x64.zip").native();
+        _wsystem((L"%SystemRoot%\\System32\\tar.exe -a -cf \"" + zip + L"\" -C \"" + parts.native() + L"\" beam.exe beam-app.exe LICENSES.txt").c_str());
+        const auto info = beam::file_info(zip);
+        const auto hash = info ? beam::hash_prefix(zip, info->size) : std::nullopt;
+        check(hash.has_value(), "a zip for the update");
+        const std::string good = sign("beam-update 1.2.3 " + std::to_string(info ? info->size : 0) + " " + beam::to_code(hash.value_or(beam::Hash{})));
+        const beam::UpdateSource source{place.native(), release_key};
+        const auto in_folder = [&](const wchar_t* file) { return beam::read_all(folder / file).value_or(""); };
+        const auto files = [&] { return std::distance(std::filesystem::directory_iterator(folder), {}); };
+
+        beam::write_all(place / L"update.txt", sign("beam-update 1.2.3 " + std::to_string(info ? info->size : 0) + " " + zeros));
+        auto result = beam::update(folder, "1.2.2", source);
+        check(!result.problem.empty() && result.version == "1.2.2" && in_folder(L"beam.exe") == "old" && files() == 3, "a zip that is not the signed one");
+        beam::write_all(place / L"update.txt", good);
+        result = beam::update(folder, "1.2.2", {place.native(), key});
+        check(!result.problem.empty() && in_folder(L"beam.exe") == "old", "an update signed by somebody else");
+        for (const char* version : {"1.2.3", "1.3.0", "2.0.0"}) {
+            result = beam::update(folder, version, source);
+            check(result.problem.empty() && result.version == version && in_folder(L"beam.exe") == "old", "nothing newer");
+        }
+        {
+            // One of them cannot be replaced: nothing changes.
+            const HANDLE held = CreateFileW((folder / L"LICENSES.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            result = beam::update(folder, "1.2.2", source);
+            CloseHandle(held);
+            check(!result.problem.empty() && in_folder(L"beam.exe") == "old" && in_folder(L"beam-app.exe") == "old" && files() == 3, "all files or none");
+        }
+        // A program that runs is replaced too.
+        wchar_t windows[MAX_PATH];
+        GetSystemDirectoryW(windows, MAX_PATH);
+        CopyFileW((std::filesystem::path(windows) / L"ping.exe").c_str(), (folder / L"beam-app.exe").c_str(), FALSE);
+        std::wstring line = L"\"" + (folder / L"beam-app.exe").native() + L"\" -n 60 127.0.0.1";
+        STARTUPINFOW startup{};
+        startup.cb = sizeof startup;
+        PROCESS_INFORMATION running{};
+        check(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &running), "a running program");
+        result = beam::update(folder, "1.2.2", source);
+        check(result.problem.empty() && result.version == "1.2.3" && in_folder(L"beam.exe") == "new" && in_folder(L"beam-app.exe") == "new" && files() == 6, "an update");
+        beam::remove_old_programs(folder);
+        check(files() == 4, "the running program stays");
+        TerminateProcess(running.hProcess, 0);
+        WaitForSingleObject(running.hProcess, 5000);
+        CloseHandle(running.hThread);
+        CloseHandle(running.hProcess);
+        beam::remove_old_programs(folder);
+        check(files() == 3, "nothing is left behind");
     }
     std::filesystem::remove_all(home);
     std::printf("%s\n", failures ? "files: failed" : "files: passed");

@@ -586,6 +586,7 @@ void Window::main_page() {
     y_ += s(54 + 20);
     if (!model_.problem.empty()) paragraph(model_.problem, fonts_.body, kSignal);
 
+    if (!model_.new_version.empty()) update_card();
     if (model_.peers.empty()) {
         const Rect card{left_, y_, right_ - left_, s(64)};
         panel("", card);
@@ -964,6 +965,23 @@ void Window::folder_row(const std::string& id, const std::string& title, const P
     y_ += card.h + s(6);
 }
 
+void Window::update_card() {
+    const bool ready = !model_.new_version.empty();
+    const Rect card{left_, y_, right_ - left_, s(60)};
+    panel("", card);
+    const std::string title = ready ? "beam " + model_.new_version + " is installed" : "beam " BEAM_VERSION;
+    const std::string detail = ready ? "Restart beam to use it. Open links will end" : model_.update_status;
+    const float top = card.y + s(13), right = card.right() - s(14);
+    const float x = ready ? button(right, top, "restart", "Restart beam", [this] {
+        model_.restart = true;
+        PostQuitMessage(0);
+    }, Look::Primary) : button(right, top, "update", "Check now", [this] { model_.look_for_update(); });
+    const float width = x - card.x - s(28);
+    canvas_->text({card.x + s(16), card.y + s(detail.empty() ? 20 : 10), width, s(20)}, to_wide(title), fonts_.body, kPaper);
+    canvas_->text({card.x + s(16), card.y + s(31), width, s(18)}, to_wide(detail), fonts_.caption, kMuted);
+    y_ += card.h + s(6);
+}
+
 void Window::settings_page() {
     const Preferences& now = model_.preferences;
     heading("Settings", true);
@@ -994,6 +1012,10 @@ void Window::settings_page() {
     toggle("notify", "Notify when files arrive", "", now.notify, [this](bool on) { model_.set_notify(on); });
     folder_row("default", "Default folder", nullptr, now.folder);
     for (const Peer& peer : model_.peers) folder_row("from " + to_code(peer.key), "From " + peer.name, &peer, peer.folder);
+
+    section("Updates");
+    toggle("updates", "Update automatically", "Looks on GitHub at most once a day", now.updates, [this](bool on) { model_.set_updates(on); });
+    update_card();
     y_ += s(kGap);
 }
 

@@ -17,6 +17,7 @@
 #include "folder_files.h"
 #include "node.h"
 #include "tunnel.h"
+#include "update.h"
 #include "web_link.h"
 
 using namespace beam;
@@ -39,6 +40,7 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam allow-ssh <name> on|off  let that PC use this PC's SSH server
   beam register                 put the app into the Start menu and Windows' list of apps
   beam unregister               quit the app and take everything of beam out of Windows
+  beam update                   get the newest version; it runs from the next start of the app
   beam ssh-pipe <name>          for ssh: -o ProxyCommand="beam ssh-pipe <name>"
 
 Add --home <folder> first to use another settings folder.
@@ -259,11 +261,15 @@ int run_link(std::vector<SourceFile> files) {
     return finished.wait();
 }
 
-// The app does it: this program has nothing of Explorer.
-int run_app(const std::wstring& arguments) {
+std::filesystem::path own_folder() {
     std::wstring program(32768, L'\0');
     program.resize(GetModuleFileNameW(nullptr, program.data(), DWORD(program.size())));
-    program = (std::filesystem::path(program).parent_path() / L"beam-app.exe").native();
+    return std::filesystem::path(program).parent_path();
+}
+
+// The app does it: this program has nothing of Explorer.
+int run_app(const std::wstring& arguments) {
+    const std::wstring program = (own_folder() / L"beam-app.exe").native();
     std::wstring line = L"\"" + program + L"\" " + arguments;
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
@@ -335,6 +341,13 @@ int run(std::vector<std::wstring> args) {
         return 0;
     }
     if ((command == "register" || command == "unregister") && args.size() == 1) return run_app(app_home + L"--" + args[0]);
+    if (command == "update" && args.size() == 1) {
+        const UpdateResult result = update(own_folder(), BEAM_VERSION, update_source(app_home.empty() ? std::filesystem::path() : home / L"releases"));
+        if (!result.problem.empty()) return fail(result.problem);
+        if (result.version == BEAM_VERSION) std::printf("beam " BEAM_VERSION " is the newest version.\n");
+        else std::printf("beam %s is installed. If the app runs, quit it and start it again.\n", result.version.c_str());
+        return 0;
+    }
     if (command == "allow-ssh" && args.size() == 3 && (args[2] == L"on" || args[2] == L"off")) {
         const Peer* peer = config->find(to_utf8(args[1]));
         if (!peer) return fail("no paired PC has that name");

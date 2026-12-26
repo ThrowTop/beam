@@ -57,7 +57,7 @@ bool set_registered(const std::wstring& program, bool on, const fs::path& test_h
     };
     text(L"DisplayName", test ? L"beam test" : L"beam");
     text(L"DisplayIcon", program);
-    text(L"DisplayVersion", BEAM_VERSION);
+    text(L"DisplayVersion", L"" BEAM_VERSION);
     text(L"Publisher", L"ThrowTop");
     text(L"URLInfoAbout", L"https://github.com/ThrowTop/beam");
     text(L"InstallLocation", fs::path(program).parent_path().native());

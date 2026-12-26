@@ -138,6 +138,7 @@ beam receive                   # receive without the app; not while the app runs
 beam share C:\photos           # a code for a read-only copy that follows the folder, until Ctrl+C
 beam copy <code> D:\photos     # keep such a copy, until Ctrl+C
 beam register                  # into the Start menu and Windows' list of apps
+beam update                    # get the newest version
 beam unregister                # quit the app and take everything of beam out of Windows
 ```
 
@@ -170,6 +171,9 @@ Files arrive in `Downloads\beam` until you choose another folder.
 
 To find beam by searching, turn on **In the Start menu** in its Settings. Windows' list of installed apps can then uninstall it:
 that ends beam and removes its entries. Its folder and your settings stay until you delete them.
+
+beam keeps itself up to date: when it starts or you open its window, at most once a day, it looks here for a new release. It takes
+only releases signed with beam's own key, and uses them from its next start. Turn it off with **Update automatically** in its Settings.
 
 beam is not signed yet, so Windows may show "Windows protected your PC": **More info**, then **Run anyway**.
 

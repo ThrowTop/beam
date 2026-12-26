@@ -1,7 +1,9 @@
 <#
 .SYNOPSIS
-Makes the file of a release in build/package: both programs and the licenses of everything in them.
+Makes the files of a release in build/package: the zip with both programs and the licenses of everything in them, and the
+signed update.txt that installed copies of beam look for. Without the key there is no update.txt.
 #>
+param([string]$Key = "$env:USERPROFILE/.beam-release/key")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $repos = (Test-Path "$root/deps") ? "$root/deps" : (Resolve-Path "$root/../../repos").Path
@@ -42,4 +44,11 @@ Copy-Item "$root/build/release/beam-app.exe", "$root/build/release/beam.exe" $ap
 
 Compress-Archive -Force "$app/*" "$out/beam-$version-windows-x64.zip"
 Remove-Item -Recurse -Force $stage
+Remove-Item -Force -ErrorAction Ignore "$out/update.txt"
+if (Test-Path $Key) {
+    cmake --build --preset release --target beam-sign
+    $text = & "$root/build/release/beam-sign.exe" $Key $version "$out/beam-$version-windows-x64.zip"
+    if ($LASTEXITCODE -ne 0) { throw 'The release could not be signed.' }
+    [IO.File]::WriteAllText("$out/update.txt", ($text -join "`n") + "`n")
+} else { Write-Warning "No key at ${Key}: this release cannot update installed copies." }
 Get-ChildItem $out | Select-Object Name, Length

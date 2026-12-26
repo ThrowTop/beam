@@ -50,7 +50,7 @@ Request decode(const std::string& text) {
         at = end + 1;
     }
     Request request;
-    if (lines.size() < 2 || lines[0].size() != 1 || lines[0][0] < '0' || lines[0][0] > '6') return request;
+    if (lines.size() < 2 || lines[0].size() != 1 || lines[0][0] < '0' || lines[0][0] > '7') return request;
     request.kind = Request::Kind(lines[0][0] - '0');
     request.peer = std::move(lines[1]);
     request.paths.assign(std::make_move_iterator(lines.begin() + 2), std::make_move_iterator(lines.end()));

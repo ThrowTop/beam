@@ -51,6 +51,7 @@ struct Preferences {
     bool notify = true;
     bool at_sign_in = false;
     bool menu = true;
+    bool updates = true;
     bool registered = false;  // In the Start menu and the list of installed apps
     bool operator==(const Preferences&) const = default;
 };
@@ -71,6 +72,9 @@ public:
     std::vector<Peer> nearby;  // On this network and not paired
     std::optional<Pairing> pairing;
     Preferences preferences;
+    std::string new_version;    // It is in beam's folder and runs from the next start
+    std::string update_status;  // Of the last look for an update
+    bool restart = false;       // Start again after quitting
 
     // `test`: leave Windows alone (menus, sign-in, clipboard, notifications) and print instead.
     bool start(Config config, bool test, std::string& error);
@@ -97,6 +101,9 @@ public:
     void set_at_sign_in(bool on);
     void set_menu(bool on);
     void set_registered(bool on);
+    void set_updates(bool on);
+    void look_for_update();  // And installs it, in another process, which then reports to updated().
+    void updated(const std::string& version, const std::string& problem);
     void set_ssh(const Key& peer, bool on);  // Whether it may use this PC's SSH server
 
     void send(const Key& peer, std::vector<std::string> paths);
@@ -127,6 +134,7 @@ private:
     std::string add_folder(SharedFolder folder);
     void peers_changed();
     void update_menus();
+    void update_sometimes();
     void run_helper(std::vector<std::string> arguments);  // Work that loads Explorer's libraries
     bool registered_now() const;
     void changed() { if (on_change) on_change(); }
@@ -155,6 +163,7 @@ private:
     bool test_ = false;
     bool at_sign_in_ = false;
     bool registered_ = false;
+    uint64_t looked_ = 0;  // When beam last looked for an update; 0: it has to look again
 };
 
 }  // namespace beam

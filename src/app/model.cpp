@@ -79,6 +79,7 @@ bool Model::start(Config config, bool test, std::string& error) {
     if (!node_) return false;
     at_sign_in_ = !test_ && shell::starts_at_sign_in();
     registered_ = registered_now();
+    update_sometimes();
     preferences_changed();
     announce();
     folders_changed();
@@ -166,13 +167,14 @@ void Model::refresh() {
     config_->reload();
     peers = config_->peers();
     registered_ = registered_now();
+    update_sometimes();
     preferences_changed();
 }
 
 void Model::preferences_changed() {
     preferences = Preferences{.name = config_->name(), .folder = config_->folder(), .visible = config_->visible(),
                               .notify = config_->notify(), .at_sign_in = at_sign_in_, .menu = config_->menu(),
-                              .registered = registered_};
+                              .updates = config_->updates(), .registered = registered_};
     changed();
 }
 
@@ -231,6 +233,31 @@ void Model::set_registered(bool on) {
     run_helper({"--register", on ? "on" : "off"});
     registered_ = on;
     preferences_changed();
+}
+
+void Model::set_updates(bool on) {
+    change([&](Config& config) { config.set_updates(on); });
+    update_sometimes();
+}
+
+// When beam starts and when its window opens, at most once a day: a timer would wake the PC for it.
+void Model::update_sometimes() {
+    constexpr uint64_t kDay = 24 * 60 * 60 * 1000;
+    if (!test_ && config_->updates() && new_version.empty() && (looked_ == 0 || now_ms() - looked_ > kDay)) look_for_update();
+}
+
+void Model::look_for_update() {
+    looked_ = now_ms();
+    update_status = "Looking for an update…";
+    run_helper({"--update"});
+    changed();
+}
+
+void Model::updated(const std::string& version, const std::string& problem) {
+    if (version != BEAM_VERSION) new_version = version;
+    if (!problem.empty()) looked_ = 0;
+    update_status = problem.empty() ? "This is the newest version" : problem;
+    changed();
 }
 
 // Not while the owner looks at beam: the window shows the transfer.
