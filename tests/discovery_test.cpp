@@ -66,6 +66,26 @@ int main() {
     ok = wait("it has its new name after a change", true, "renamed") && ok;
     advertised.reset();
     ok = wait("it disappears when beam quits there", false) && ok;
+    // Stopping right after starting must still wait for registration and deregister cleanly.
+    Key brief;
+    randombytes_buf(brief.data(), brief.size());
+    if (auto fleeting = Discovery::start(brief, "fleeting", [](std::vector<Peer>) {}, error)) fleeting.reset();
+    else std::printf("FAILED: %s\n", error.c_str()), ok = false;
+    // A fresh browser must not see either stopped PC left behind in Windows' mDNS service.
+    Key checker;
+    randombytes_buf(checker.data(), checker.size());
+    bool leaked = false;
+    {
+        const auto check = Discovery::start(checker, "", [&](std::vector<Peer> peers) {
+            std::lock_guard lock(mutex);
+            for (const Peer& peer : peers)
+                if (peer.key == other || peer.key == brief) leaked = true;
+        }, error);
+        if (!check) std::printf("FAILED: %s\n", error.c_str()), ok = false;
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+    std::printf("%s: stopped PCs do not remain registered\n", !leaked ? "passed" : "FAILED");
+    ok = !leaked && ok;
     std::vector<std::unique_ptr<Discovery>> others;
     for (int i = 0; i < 4; ++i) {
         Key key;

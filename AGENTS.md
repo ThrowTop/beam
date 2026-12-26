@@ -53,7 +53,9 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   owner's pointer, so run it rarely. The whole window takes files; the nearest card gets them (owner: it
   must always show that it reacts).
 - Windows keeps a DNS lookup running, on its own threads, until it is cancelled, and announces a PC twice,
-  1.4 s apart: a goodbye between the two is lost. `discovery` handles both and its test checks them.
+  1.4 s apart: a goodbye between the two is lost. On a name conflict it registers `<name>(1)` and does not
+  clean that up when the process ends, so `discovery` uses a fresh instance suffix each time and deregisters
+  the instance Windows returns. Its test checks all three.
 - Nothing discovery finds is trusted: a PC is paired only after its owner compared the number, on
   each side separately. Only a PC in the discovery list can make the pairing question appear.
 - The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes. Shared folders have their own at the

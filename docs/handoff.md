@@ -40,7 +40,7 @@ ends: the present only, no history. Updated 2026-12-26.
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.3, one file, built on GitHub, not signed.
-- **Installed:** v0.1.3 with the shared clipboard, switched off, on the PC and the laptop, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
+- **Installed:** v0.1.3 with the shared clipboard, switched off, on the PC (plus the mDNS rename-leak fix) and the laptop, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
   somebody to open beam there. The owner has been asked.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
