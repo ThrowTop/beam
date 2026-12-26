@@ -1,7 +1,7 @@
 # Handoff
 
 Where beam stands and what comes next. Read it when a session starts and rewrite it before the session
-ends: the present only, no history. Updated 2026-12-25.
+ends: the present only, no history. Updated 2026-12-26.
 
 ## Where it stands
 
@@ -9,6 +9,13 @@ ends: the present only, no history. Updated 2026-12-25.
   folders, resuming, progress, tray icon, Send to menu. In daily use on the PC and the laptop.
 - **Links for anyone:** built in the window and as `beam link`. The page is live. It links
   to the Windows app and says that beam is P2P and shows IP addresses, which the owner accepts. All six checks of `tests/link_test.mjs` passed against the new page.
+- **Shared folders:** in the window ("Shared folders": share, copy code, join, switch, sync now, new code, remove) and
+  as `beam share` and `beam copy`. One owner, everybody else read-only. The owner's side waits for Windows to report changes.
+  Known limits, all accepted for simplicity: a renamed folder is sent again; one reader cannot be removed, only all of
+  them with a new code; a file another program holds open is tried again at the next change, sync or reconnect; at most
+  32 readers and 500,000 files. Nobody outside has audited it.
+- **The network library** no longer answers probes without end. Two PCs that both listen kept each other at full load
+  that way, and anybody could start it with one forged packet. v0.1.0 has this fault.
 - **Choosing files and folders** works in both cards.
 - **The app** is plain Win32 (owner). Idle in the background it takes about 7 MB, 4 to 8 threads
   and at most a few wakeups a second. After the window was opened once, 12 to 16 MB stay. It has fonts for Windows 10,
@@ -24,8 +31,7 @@ ends: the present only, no history. Updated 2026-12-25.
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures. v0.1.0 on
   GitHub has the old blue one.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.0, not signed. beam does not update itself.
-- **Installed:** the PC runs v0.1.0 plus the new icon, with the Filey entries on. The laptop still has the build before it (same
-  protocol, but 70 wakeups a second after 20 minutes): it was asleep, update it.
+- **Installed:** both PCs run the build with shared folders. The PC has the Filey entries on.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
 - **A link between two networks** works: from the PC at home to Safari on an iPhone on 5G, 7 MB/s. The owner
@@ -43,7 +49,11 @@ ends: the present only, no history. Updated 2026-12-25.
 
 ## Next
 
-1. **For agents** (owner, 2026-12-25): `--json`, status and progress in `beam.exe`, then a small `beam mcp`
+1. **A shell on the other PC, for agents** (owner, 2026-12-26): not one of our own, but Windows' OpenSSH server carried through
+   beam: beam only connects a local port to the other PC's SSH port, for a paired PC that was allowed it with a switch.
+   `ssh`, `scp` and `sftp` then work as they are. To find out first: a program started over SSH on Windows runs without a
+   desktop, so tests that need a window need another way to start them.
+2. **For agents** (owner, 2026-12-25): `--json`, status and progress in `beam.exe`, then a small `beam mcp`
    server over stdin and stdout, in C++. `beam send` works beside a running `beam-app`; `beam receive` does not.
 
 ## A release
