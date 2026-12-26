@@ -27,15 +27,15 @@ ends: the present only, no history. Updated 2026-12-26.
   right-click menu. A hidden PC neither searches nor announces itself, and "Add a PC" then opens the code form.
 - **In Windows** (owner, 2026-12-26): "In the Start menu" in Settings, or `beam register`, adds beam to the Start menu, its search and the list
   of installed apps. Uninstalling there, or `beam unregister`, quits beam and removes that, the right-click menu and the start at sign-in.
-- **Updates:** beam installs new releases itself ("Update automatically" in Settings, `beam update`), signed, while it runs; they count from
-  the next start or "Restart beam". Tried with a signed release in a folder. Not yet with a real one on GitHub: v0.1.2 is the first that can
+- **Updates:** beam installs new releases itself ("Update automatically" in Settings, `beam update`), while it runs; they count from
+  the next start or "Restart beam". Tried with a release in a folder. Not yet with a real one on GitHub: v0.1.2 is the first that can
   update, so the release after it is the first test. v0.1.1 and older must be replaced by hand.
 - **SSH through beam** works from the PC to the laptop: `ssh`, and `scp` of 100 MB both ways with equal hashes, at 4 to 5 MB/s. Connecting
   takes 1 s. `beam ssh-pipe` and `beam allow-ssh`. beam must run on the other PC.
 - **Icon:** the window's light from above, orange on near-black, past the bottom edge, in a fine gradient; picked by the
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
-- **Public:** `ThrowTop/beam`, MIT, with v0.1.1, not signed. v0.1.2 (SSH, Start menu, updates) is ready but not published: ask the owner.
+- **Public:** `ThrowTop/beam`, MIT, with v0.1.1, not signed. v0.1.2 (SSH, Start menu, updates) comes next, the first one built on GitHub.
 - **Installed:** v0.1.2 on the PC and the laptop, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
   somebody to open beam there. The owner has been asked.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
@@ -63,7 +63,7 @@ No `beam mcp` (owner, 2026-12-26): agents use `ssh` and `scp`.
 
 ## A release
 
-Raise the version in `CMakeLists.txt`, renew the patch if hyperdht-cpp changed, run `dev.ps1 -Task test` and `tools/package.ps1`, then
-`gh release create v<version> build/package/beam-<version>-windows-x64.zip build/package/update.txt`. Without `update.txt` installed copies do not
-see it; `package.ps1` makes it with the release key (`docs/local.md`).
+Raise the version in `CMakeLists.txt`, renew the patch if hyperdht-cpp changed, run `dev.ps1 -Task test`, push, then
+`gh workflow run release.yml -f notes="..."`: GitHub builds, tests and publishes (`-f publish=false` only builds). A release has the zip and
+`update.txt`; without the second installed copies do not see it.
 Update both PCs as `docs/local.md` says.

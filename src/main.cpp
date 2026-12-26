@@ -342,7 +342,7 @@ int run(std::vector<std::wstring> args) {
     }
     if ((command == "register" || command == "unregister") && args.size() == 1) return run_app(app_home + L"--" + args[0]);
     if (command == "update" && args.size() == 1) {
-        const UpdateResult result = update(own_folder(), BEAM_VERSION, update_source(app_home.empty() ? std::filesystem::path() : home / L"releases"));
+        const UpdateResult result = update(own_folder(), BEAM_VERSION, app_home.empty() ? std::filesystem::path() : home / L"releases");
         if (!result.problem.empty()) return fail(result.problem);
         if (result.version == BEAM_VERSION) std::printf("beam " BEAM_VERSION " is the newest version.\n");
         else std::printf("beam %s is installed. If the app runs, quit it and start it again.\n", result.version.c_str());

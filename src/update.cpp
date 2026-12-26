@@ -11,6 +11,9 @@
 #include <memory>
 #include <vector>
 
+#include "config.h"
+#include "files.h"
+
 namespace beam {
 
 namespace fs = std::filesystem;
@@ -18,9 +21,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr wchar_t kReleases[] = L"https://github.com/ThrowTop/beam/releases";
-constexpr std::string_view kReleaseKey = "09051ff068438d93326768e9680dc90ce921433071df6fb8adb162fa8d32e3fa";  // Its other half signs releases: tools/sign.cpp.
-constexpr std::string_view kStart = "beam-update ";
-constexpr uint64_t kMaxZip = 200 << 20;
+constexpr size_t kMaxZip = 200 << 20;
 constexpr std::array kFiles = {L"beam.exe", L"beam-app.exe", L"LICENSES.txt"};
 
 struct Closer {
@@ -145,44 +146,25 @@ std::optional<std::array<int, 3>> version_of(std::string_view text) {
     return text.empty() ? std::optional(version) : std::nullopt;
 }
 
-std::optional<Release> read_release(std::string_view text, const Key& key) {
-    const size_t end = text.find('\n');
-    if (end == std::string_view::npos) return {};
-    std::string_view line = text.substr(0, end), rest = text.substr(end + 1);
-    while (rest.ends_with('\n') || rest.ends_with('\r')) rest.remove_suffix(1);
-    std::array<uint8_t, crypto_sign_BYTES> signature;
-    size_t size = 0;
-    if (sodium_init() < 0 || sodium_hex2bin(signature.data(), signature.size(), rest.data(), rest.size(), nullptr, &size, nullptr) != 0 || size != signature.size() ||
-        crypto_sign_verify_detached(signature.data(), reinterpret_cast<const uint8_t*>(line.data()), line.size(), key.data()) != 0)
-        return {};
-    Release release;
-    if (!take_text(line, kStart)) return {};
-    const size_t space = line.find(' ');
-    const auto version = version_of(line.substr(0, space));
-    if (!version || space == std::string_view::npos) return {};
-    release.version = *version;
-    line.remove_prefix(space + 1);
-    if (!take_number(line, release.size) || release.size == 0 || release.size > kMaxZip || !take_text(line, " ")) return {};
-    const auto hash = from_code(line);
-    if (!hash) return {};
-    release.hash = *hash;
-    return release;
+std::optional<Release> read_release(std::string_view text) {
+    while (text.ends_with('\n') || text.ends_with('\r')) text.remove_suffix(1);
+    if (!take_text(text, "beam ")) return {};
+    const size_t space = text.find(' ');
+    if (space == std::string_view::npos) return {};
+    const auto version = version_of(text.substr(0, space));
+    const auto sha256 = from_code(text.substr(space + 1));  // As long as a PC's code
+    return version && sha256 ? std::optional(Release{*version, *sha256}) : std::nullopt;
 }
 
-UpdateSource update_source(const fs::path& test_place) {
-    return {test_place.empty() ? kReleases : test_place.native(), from_code(kReleaseKey).value_or(Key{})};
-}
-
-UpdateResult update(const fs::path& folder, const std::string& version, const UpdateSource& source) {
+UpdateResult update(const fs::path& folder, const std::string& version, const fs::path& test_place) {
     const HANDLE turn = CreateMutexW(nullptr, FALSE, L"Local\\beam-update");
     WaitForSingleObject(turn, INFINITE);
     const std::unique_ptr<void, void (*)(void*)> release_turn(turn, [](void* handle) {
         ReleaseMutex(handle);
         CloseHandle(handle);
     });
-    const bool remote = source.place.starts_with(L"https://");
     const auto get = [&](const std::wstring& where, const std::wstring& file, const Sink& sink) {
-        return remote ? download(source.place + where + file, sink) : copy_from(fs::path(source.place) / file, sink);
+        return test_place.empty() ? download(kReleases + where + file, sink) : copy_from(test_place / file, sink);
     };
     UpdateResult result{version, {}};
     std::string text;
@@ -191,10 +173,10 @@ UpdateResult update(const fs::path& folder, const std::string& version, const Up
         return text.size() < 1000;
     });
     if (!result.problem.empty()) return result;
-    const std::optional<Release> release = read_release(text, source.key);
+    const std::optional<Release> release = read_release(text);
     const auto now = version_of(version);
     if (!release || !now) {
-        result.problem = "The newest release is not signed by beam's maker";
+        result.problem = "The newest release cannot be read";
         return result;
     }
     if (release->version <= *now) return result;
@@ -210,15 +192,19 @@ UpdateResult update(const fs::path& folder, const std::string& version, const Up
     const std::string newer = text_of(release->version);
     const std::wstring name = L"beam-" + to_wide(newer) + L"-windows-x64.zip";
     File file = File::open_write(work / name);
-    uint64_t left = release->size;
+    size_t taken = 0;
+    crypto_hash_sha256_state state;
+    crypto_hash_sha256_init(&state);
     result.problem = get(L"/download/v" + to_wide(newer) + L"/", name, [&](const char* data, size_t size) {
-        if (size > left || !file || !file.write(data, size)) return false;
-        left -= size;
-        return true;
+        taken += size;
+        crypto_hash_sha256_update(&state, reinterpret_cast<const uint8_t*>(data), size);
+        return taken <= kMaxZip && file && file.write(data, size);
     });
     file.close();
     if (result.problem.empty()) {
-        if (left != 0 || hash_prefix(work / name, release->size) != release->hash) result.problem = "The download was damaged";
+        std::array<uint8_t, 32> hash;
+        crypto_hash_sha256_final(&state, hash.data());
+        if (hash != release->sha256) result.problem = "The download was damaged";
         else if (!unpack(work / name, work)) result.problem = "The update could not be unpacked";
         else if (!put_in(work, folder)) result.problem = "beam could not replace its programs";
         else result.version = newer;

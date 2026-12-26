@@ -34,8 +34,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - beam stays in the folder it was unpacked to (no installer). `beam-app --unregister` takes everything of beam out of Windows, and is
   what the list of installed apps starts: whatever new thing beam puts into Windows must go there too.
 - Updates (owner): from the GitHub releases, optional, on by default. beam looks when it starts and when its window opens, at most once a day,
-  in a second `beam-app` (`--update`): no timer. It takes only what the release key signed; its public half is in `update.cpp`, the other never goes
-  into the repository. An old `beam-app` that still runs starts the new one as its helper, so the helper modes and the requests between two
+  in a second `beam-app` (`--update`): no timer. No signature (owner: overkill); https and a SHA-256. An old `beam-app` that still runs starts the new one as its helper, so the helper modes and the requests between two
   `beam-app` (`shell::Request`) must keep working with the version before.
 - The icon is the window's light: orange, falling from the top edge of a near-black tile past its bottom, in a fine
   gradient from a hot middle to a clear edge (owner).
@@ -86,4 +85,4 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - Commit locally; push only when the owner asks. `origin` is `ThrowTop/beam` on GitHub: public, MIT, with the
   releases (owner). Nothing private goes in; notes about the owner's own PCs belong in `docs/local.md`, which git ignores.
 - `README.md` is for users, in the style of `keetv2-releases` (owner). Its pictures show made-up names and files
-  only, never the owner's. A claim about CPU or memory is measured first. `tools/package.ps1` makes a release's file.
+  only, never the owner's. A claim about CPU or memory is measured first. Releases are built on GitHub only (owner): `.github/workflows/release.yml`.

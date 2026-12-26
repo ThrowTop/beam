@@ -103,9 +103,9 @@ int main() {
             std::string error;
             const auto config = Config::open(home, error);
             if (!config) return 1;
-            // A test takes releases from its own folder. They need the same signature.
+            // A test takes releases from its own folder.
             const UpdateResult result = update(std::filesystem::path(shell::program()).parent_path(), BEAM_VERSION,
-                                               update_source(test ? home / L"releases" : std::filesystem::path()));
+                                               test ? home / L"releases" : std::filesystem::path());
             Request done{Request::Kind::Updated, result.version, {}};
             if (!result.problem.empty()) done.paths.push_back(result.problem);
             shell::hand_over(to_code(config->public_key()).substr(0, 16), done);
