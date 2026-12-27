@@ -16,6 +16,7 @@
 #include "discovery.h"
 #include "files.h"
 #include "folder_files.h"
+#include "report.h"
 #include "update.h"
 
 int main() {
@@ -186,6 +187,67 @@ int main() {
         CloseHandle(running.hProcess);
         beam::remove_old_program(program);
         check(files() == 1, "nothing is left behind");
+    }
+    {
+        // --json. A whole send: one file continues, one is there already, one fails halfway, one is lost and comes back.
+        using Kind = beam::Event::Kind;
+        std::vector<std::string> lines;
+        const auto print = [&](const std::string& line) { lines.push_back(line); };
+        const auto last = [&] { return lines.empty() ? "" : lines.back(); };
+        beam::SendReport report("lap\"top\\", {{{}, "a", 1000}, {{}, "b", 500}, {{}, "c", 300}, {{}, "d", 200}}, 1, print);
+        uint64_t now = 100000;
+        const auto tell = [&](Kind kind, const char* file = "", uint64_t done = 0, uint64_t size = 0, const char* text = "") {
+            beam::Event event{};
+            event.kind = kind, event.file = file, event.done = done, event.size = size, event.text = text;
+            report.show(event, now);
+        };
+        tell(Kind::Connecting);
+        check(last() == R"({"event":"connecting","peer":"lap\"top\\"})", "json: connecting, quotes and backslashes");
+        tell(Kind::Connecting, "", 0, 0, "not online");
+        check(last() == R"({"event":"connecting","peer":"lap\"top\\","problem":"not online"})", "json: a failed attempt");
+        tell(Kind::Connected);
+        tell(Kind::FileStarted, "a", 400, 1000);
+        check(last() == R"({"event":"progress","file":"a","done":400,"total":2000,"files":0,"total_files":5,"speed":0})", "json: what was there counts");
+        const size_t before = lines.size();
+        for (int i = 0; i < 100; ++i) now += 10, tell(Kind::FileArrived, "a", 400 + 5 * uint64_t(i + 1), 1000);
+        check(lines.size() - before == 5, "json: five progress lines a second");
+        check(last() == R"({"event":"progress","file":"a","done":900,"total":2000,"files":0,"total_files":5,"speed":500})", "json: speed without what was there");
+        tell(Kind::FileDone, "a", 1000, 1000);
+        tell(Kind::FileSkipped, "b", 0, 500);
+        tell(Kind::FileStarted, "c", 0, 300);
+        now += 1000;
+        tell(Kind::FileFailed, "c", 100, 300, "\xff\xe6\x97\xa5\n");
+        check(lines[lines.size() - 2] == "{\"event\":\"failed\",\"file\":\"c\",\"problem\":\"\xef\xbf\xbd\xe6\x97\xa5\\n\"}", "json: text that is not UTF-8");
+        tell(Kind::FileStarted, "d", 0, 200);
+        now += 1000;
+        tell(Kind::FileArrived, "d", 150, 200);
+        tell(Kind::Connecting, "", 0, 0, "the connection was lost");
+        tell(Kind::Connected);
+        now += 1000;
+        tell(Kind::FileStarted, "d", 50, 200);
+        check(last().contains(R"("done":1950,"total":2000,"files":2)"), "json: progress does not go back");
+        tell(Kind::FileDone, "d", 260, 260);  // It grew.
+        tell(Kind::SendFinished);
+        check(lines[lines.size() - 2].contains(R"("done":2060,"total":2060,"files":3,"total_files":5)"), "json: the last progress");
+        check(last() == R"({"event":"finished","sent":2,"skipped":1,"failed":2})", "json: finished");
+        check(beam::failed_line("\\\\?\\C:\\a: Access: denied") == R"({"event":"failed","file":"C:\\a","problem":"Access: denied"})", "json: a file that cannot be read");
+
+        using State = beam::ShareState::Receiver::State;
+        using Status = beam::ShareState::Status;
+        lines.clear();
+        beam::LinkReport link(print);
+        link.show({Status::Ready, {}});
+        link.show({Status::Ready, {{State::Looking, 1}, {State::Receiving, 2, 10, 20, 5.5}}});
+        link.show({Status::Connecting, {{State::Receiving, 2, 10, 20, 5.5}}});
+        link.show({Status::Refused, {{State::Done, 2, 20, 20, 5.5}}});
+        check(lines == std::vector<std::string>{
+            R"({"event":"ready"})",
+            R"({"event":"receiver","number":1,"state":"looking","done":0,"total":0,"speed":0})",
+            R"({"event":"receiver","number":2,"state":"receiving","done":10,"total":20,"speed":5})",
+            R"({"event":"reconnecting"})",
+            R"({"event":"receiver","number":1,"state":"left","done":0,"total":0,"speed":0})",
+            R"({"event":"error","problem":"the server refused the link"})",
+            R"({"event":"receiver","number":2,"state":"done","done":20,"total":20,"speed":0})"}, "json: a link");
     }
     std::filesystem::remove_all(home);
     std::printf("%s\n", failures ? "files: failed" : "files: passed");

@@ -129,10 +129,11 @@ struct Node::Impl {
     void emit(Event event) {
         if (options.on_event) options.on_event(event);
     }
-    void emit(const Link& link, Event::Kind kind, std::string text = {}) {
-        emit({kind, !link.job, link.id, link.peer, link.name, std::move(text), link.offset, link.info.size,
-              link.job ? link.job->files.size() : 0, link.job ? link.job->total_size : 0});
+    static Event event_of(const Link& link, Event::Kind kind, std::string text = {}) {
+        return {kind, !link.job, link.id, link.peer, link.name, std::move(text), link.offset, link.info.size,
+                link.job ? link.job->files.size() : 0, link.job ? link.job->total_size : 0};
     }
+    void emit(const Link& link, Event::Kind kind, std::string text = {}) { emit(event_of(link, kind, std::move(text))); }
     void emit(const Job& job, Event::Kind kind, std::string text = {}) {
         emit({kind, false, job.id, job.peer, {}, std::move(text), 0, 0, job.files.size(), job.total_size});
     }
@@ -366,6 +367,7 @@ struct Node::Impl {
             emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
         if (!link->job) emit(*link, Event::Kind::Disconnected);
         if (!link->job || link->state == Link::State::Ending) return;
+        if (link->cancelled) ++link->job->index;  // Its failure was reported.
         retry(link->job, "the connection was lost");
     }
 
@@ -510,6 +512,12 @@ struct Node::Impl {
                     if (!link || !link->stream) return;
                     link->in_flight -= sent->size;
                     link->job->failures = 0;
+                    // Idle: waiting for Stored.
+                    if (link->state == Link::State::Moving || (link->state == Link::State::Idle && !link->cancelled)) {
+                        Event event = link->node->event_of(*link, Event::Kind::FileArrived);
+                        event.done -= std::min<uint64_t>(event.done, link->in_flight);
+                        link->node->emit(std::move(event));
+                    }
                     if (link->state == Link::State::Moving) {
                         link->node->emit(*link, Event::Kind::FileProgress);
                         link->node->pump(*link);

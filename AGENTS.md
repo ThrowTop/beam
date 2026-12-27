@@ -21,7 +21,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   serving and copying), `folder_files` (their names, lists and moves on disk), `wire` (reading and writing messages),
   `tunnel` (carries `ssh` to a paired PC), `clips` (the shared clipboard's connections), `clip_image` (its pictures),
   `background` (work on a thread that ends right after), `files` (disk and names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
-  transfer), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
+  transfer), `report` (the lines of `--json`), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
   (links for browsers, over WebRTC), `update` (new releases from GitHub), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
   helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
   `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (the right-click
@@ -86,6 +86,8 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - After a change to `web_link`, run `tests/link_test.mjs` (its head says how; `build/link-test` has
   playwright-core). Browser and beam are on
   one PC there, so it does not show that two networks connect.
+- `--json` is for the owner's launcher Glint, which starts the installed `beam.exe`. `docs/json.md` is the promise: add to it, never change or
+  remove. Its progress counts `FileArrived` (confirmed by the other PC), not `FileProgress`. In that mode nothing else may be printed.
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
   not show that hole punching works between two networks.
 - The owner's PCs run a copy in `%LOCALAPPDATA%\Programs\beam`. After a change, quit beam there,

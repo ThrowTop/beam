@@ -6,6 +6,9 @@
 
 #include <sodium.h>
 
+#include <fcntl.h>
+#include <io.h>
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstdio>
@@ -18,6 +21,7 @@
 #include "discovery.h"
 #include "folder_files.h"
 #include "node.h"
+#include "report.h"
 #include "tunnel.h"
 #include "update.h"
 #include "web_link.h"
@@ -48,6 +52,10 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam licenses                 of beam and the software in it
 
 Add --home <folder> first to use another settings folder.
+
+  beam send --wait ...          keep trying while the other PC is off
+  beam send --json ...          for other programs: one JSON object per line. Also beam link --json
+                                (github.com/ThrowTop/beam/blob/main/docs/json.md)
 )";
 
 // Prints events, and progress in place when the output is a terminal. Network thread only.
@@ -74,6 +82,7 @@ public:
                      (event.done ? ", continuing at " + size_text(double(event.done)) : ""));
                 break;
             case Kind::FileProgress: progress(event); break;
+            case Kind::FileArrived: break;
             case Kind::FileDone: {
                 const Transfer transfer = transfers_[key(event)];
                 const double seconds = double(GetTickCount64() - transfer.started) / 1000;
@@ -145,23 +154,37 @@ struct Finished {
 };
 Finished finished;
 
+bool json = false;  // --json: only JSON lines, all on the standard output
+
+void print_json(const std::string& line) {
+    std::fwrite((line + "\n").data(), 1, line.size() + 1, stdout);
+    std::fflush(stdout);
+}
+
 int fail(const std::string& text) {
+    if (json) {
+        print_json(error_line(text));
+        return 1;
+    }
     std::fprintf(stderr, "beam: %s\n", text.c_str());
     return 1;
 }
 
-int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, bool had_errors) {
+int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, uint64_t errors, bool wait) {
     // The network thread reads the pairings while receiving; nothing else does.
     auto name = [&config](const Key& key) {
         const Peer* peer = config.find(key);
         return peer ? peer->name : to_code(key).substr(0, 8);
     };
     Printer printer(name);
-    bool failed = had_errors;
+    std::optional<SendReport> report;
+    if (json && target) report.emplace(target->name, files, errors, print_json);
+    bool failed = errors > 0;
 
     NodeOptions options;
     options.seed = config.seed();
     options.receive = !target;
+    options.keep_trying = wait;
     options.folder = [&config](const Key& key) { return config.folder_for(key); };
     options.is_paired = [&config](const Key& key) {
         config.reload();
@@ -172,14 +195,15 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
         return peer && peer->ssh;
     };
     options.on_event = [&](const Event& event) {
-        printer.show(event);
+        if (report) report->show(event, GetTickCount64());
+        else printer.show(event);
         if (event.kind == Event::Kind::FileFailed) failed = true;
         if (!target) return;
         if (event.kind == Event::Kind::SendFinished) finished.set(failed ? 1 : 0);
         if (event.kind == Event::Kind::SendFailed) finished.set(1);
     };
     SetConsoleCtrlHandler([](DWORD) -> BOOL {
-        finished.set(0);
+        finished.set(json ? 1 : 0);  // 0 promises that everything arrived.
         return TRUE;
     }, TRUE);
 
@@ -223,6 +247,22 @@ int run_folder(const Config& config, FolderSpec spec) {
     const std::unique_ptr<Node> node = Node::start(std::move(options), error);
     if (!node) return fail(error);
     node->set_folders({std::move(spec)});
+    return finished.wait();
+}
+
+int run_link_json(std::vector<SourceFile> files) {
+    std::string error;
+    std::mutex mutex;  // The link comes before what happens to it.
+    std::unique_lock lock(mutex);
+    LinkReport report(print_json);
+    const auto share = Share::start(std::move(files), [&](const ShareState& state) {
+        std::lock_guard lock(mutex);
+        report.show(state);
+        if (state.status == ShareState::Status::Refused) finished.set(1);
+    }, error);
+    if (!share) return fail(error);
+    report.url(share->url());
+    lock.unlock();
     return finished.wait();
 }
 
@@ -273,6 +313,28 @@ int print_licenses() {
     return 0;
 }
 
+// The files of `send` and `link`. Nothing, with the reason printed, when there is no point in starting.
+std::optional<std::vector<SourceFile>> files_of(const std::vector<std::filesystem::path>& paths, uint64_t& failed, const char* nothing) {
+    std::vector<SourceFile> files;
+    std::vector<std::string> errors;
+    if (json) {
+        // A path that gives nothing is a mistake of the caller; a file inside a folder that cannot be read is not.
+        for (const std::filesystem::path& path : paths) {
+            const size_t files_before = files.size(), errors_before = errors.size();
+            std::ranges::move(collect({path}, errors), std::back_inserter(files));
+            if (files.size() == files_before && errors.size() > errors_before) return fail(errors[errors_before]), std::nullopt;
+        }
+    } else {
+        files = collect(paths, errors);
+        for (const std::string& text : errors) fail(text);
+    }
+    if (files.empty()) return fail(nothing), std::nullopt;
+    if (json)
+        for (const std::string& text : errors) print_json(failed_line(text));
+    failed = errors.size();
+    return files;
+}
+
 int run(std::vector<std::wstring> args) {
     std::filesystem::path home = default_home();
     std::vector<std::string> app_arguments;
@@ -291,6 +353,19 @@ int run(std::vector<std::wstring> args) {
     if ((command == "register" || command == "unregister") && args.size() == 1) {
         app_arguments.push_back("--" + command);
         return app_main(app_arguments) == 0 ? 0 : fail("that did not work");
+    }
+
+    bool wait = false;
+    if (command == "send" || command == "link") {
+        while (args.size() > 1 && (args[1] == L"--json" || (args[1] == L"--wait" && command == "send"))) {
+            (args[1] == L"--json" ? json : wait) = true;
+            args.erase(args.begin() + 1);
+        }
+        if (json) {
+            _setmode(_fileno(stdout), _O_BINARY);  // Lines end with \n alone.
+            if (command == "send" && args.size() < 3) return fail("send needs a PC and at least one path");
+            if (command == "link" && args.size() < 2) return fail("link needs at least one path");
+        }
     }
 
     std::string error;
@@ -366,13 +441,13 @@ int run(std::vector<std::wstring> args) {
     if (command == "receive" && args.size() == 1) {
         std::printf("Receiving into %s\n", to_utf8(config->folder().native()).c_str());
         std::fflush(stdout);
-        return run_node(*config, nullptr, {}, false);
+        return run_node(*config, nullptr, {}, 0, false);
     }
     if (command == "link" && args.size() >= 2) {
-        std::vector<std::string> errors;
-        std::vector<SourceFile> files = collect({args.begin() + 1, args.end()}, errors);
-        for (const std::string& text : errors) fail(text);
-        return files.empty() ? fail("nothing to share") : run_link(std::move(files));
+        uint64_t failed = 0;
+        std::optional<std::vector<SourceFile>> files = files_of({args.begin() + 1, args.end()}, failed, "nothing to share");
+        if (!files) return 1;
+        return json ? run_link_json(std::move(*files)) : run_link(std::move(*files));
     }
     if (command == "share" && args.size() == 2) {
         const std::filesystem::path path = std::filesystem::absolute(args[1]).lexically_normal();
@@ -395,11 +470,10 @@ int run(std::vector<std::wstring> args) {
     if (command == "send" && args.size() >= 3) {
         const Peer* peer = config->find(to_utf8(args[1]));
         if (!peer) return fail("no paired PC is called \"" + to_utf8(args[1]) + "\"");
-        std::vector<std::string> errors;
-        std::vector<SourceFile> files = collect({args.begin() + 2, args.end()}, errors);
-        for (const std::string& text : errors) fail(text);
-        if (files.empty()) return fail("nothing to send");
-        return run_node(*config, peer, std::move(files), !errors.empty());
+        uint64_t failed = 0;
+        std::optional<std::vector<SourceFile>> files = files_of({args.begin() + 2, args.end()}, failed, "nothing to send");
+        if (!files) return 1;
+        return run_node(*config, peer, std::move(*files), failed, wait);
     }
     std::fputs(kUsage, stderr);
     return 1;

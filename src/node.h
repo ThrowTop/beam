@@ -20,7 +20,8 @@ struct Event {
         Connecting,    // text: why the last attempt ended, empty for the first.
         Connected,
         FileStarted,   // done: bytes already there from an earlier attempt.
-        FileProgress,
+        FileProgress,  // done: sent or received so far. Sending, up to 8 MB of it are still on their way.
+        FileArrived,   // Sending. done: what the other PC confirmed. Also comes when all of it is sent.
         FileDone,
         FileSkipped,   // The receiver already has it.
         FileFailed,    // text: reason

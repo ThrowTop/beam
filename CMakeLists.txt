@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.3)
-project(beam VERSION 0.1.3 LANGUAGES C CXX)
+project(beam VERSION 0.1.4 LANGUAGES C CXX)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "beam builds with Clang; found ${CMAKE_CXX_COMPILER_ID}.")
@@ -61,7 +61,7 @@ endblock()
 add_compile_definitions(BEAM_VERSION="${PROJECT_VERSION}")
 
 # Everything but the interface: the command line, the app and the tests use it.
-add_library(beam_core STATIC src/clip_image.cpp src/clips.cpp src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp src/update.cpp)
+add_library(beam_core STATIC src/clip_image.cpp src/clips.cpp src/config.cpp src/discovery.cpp src/files.cpp src/folder_files.cpp src/folders.cpp src/node.cpp src/tunnel.cpp src/web_link.cpp src/transfers.cpp src/update.cpp src/report.cpp)
 target_compile_features(beam_core PUBLIC cxx_std_23)
 target_include_directories(beam_core PUBLIC src)
 target_compile_definitions(beam_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

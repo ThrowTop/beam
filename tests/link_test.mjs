@@ -31,8 +31,9 @@ const files = `delete window.showDirectoryPicker; delete window.showSaveFilePick
 const folders = `window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("picked", { create: true });`;
 const shares = [];
 
-function share(...names) {
-  const child = spawn(beam, ["link", ...names.map((name) => path.join(work, name))]);
+function share(...names) { return start([], names); }
+function start(options, names) {
+  const child = spawn(beam, ["link", ...options, ...names.map((name) => path.join(work, name))]);
   shares.push(child);
   const self = { child, log: "" };
   child.stdout.on("data", (data) => (self.log += data));
@@ -116,6 +117,29 @@ const tests = {
     await page.evaluate(() => { window.block = false; });
     await page.click("#retry");
     await title(page, "1 file");
+  },
+  async "--json"() {
+    const shared = start(["--json"], ["big.bin", "tree"]);
+    await shared.until('{"event":"ready"}');
+    const events = () => shared.log.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    const [first, second] = events();
+    if (first.event !== "link" || second.event !== "ready") throw new Error(shared.log);
+    const link = first.url.replace("https://throwtop.dev", origin), page = await open(link, folders);
+    await title(page, "4 files");
+    const visitor = await open(link, folders);
+    await title(visitor, "4 files");
+    await visitor.close();
+    await page.click("#download");
+    await title(page, "Done", 120000);
+    await shared.until('"state":"done"');
+    await shared.until('"number":2,"state":"left"', 60);
+    const mine = events().filter((event) => event.number === 1), total = 150e6 + 3e6 + 117;
+    const states = mine.map((event) => event.state).filter((state, i, all) => state !== all[i - 1]).join();
+    if (states !== "connecting,looking,receiving,done") throw new Error(states);
+    const moving = mine.filter((event) => event.state === "receiving"), last = mine.at(-1);
+    if (!moving.some((event) => event.done > 0 && event.done < total && event.total === total && event.speed > 0)) throw new Error(JSON.stringify(moving));
+    if (last.done !== total || last.total !== total) throw new Error(JSON.stringify(last));
+    return `${moving.length} progress lines`;
   },
   async "a file that changed is reported"() {
     make("changing.bin", 1000);

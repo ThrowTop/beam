@@ -153,6 +153,9 @@ beam update                    # get the newest version
 beam unregister                # quit the app and take everything of beam out of Windows
 ```
 
+`beam send --wait` keeps trying while the other PC is off. Other programs can use `beam send --json` and `beam link --json`:
+[how](docs/json.md).
+
 ## SSH to your other PC
 
 A terminal on your other PC, without opening a port or a VPN: beam carries the connection of the `ssh` that comes with
