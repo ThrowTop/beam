@@ -22,7 +22,7 @@ the same file later continues where it stopped. Ignore events and fields you do 
 - `failed`: one file; the others go on.
 - The last line is `finished` or `error`. After `error` nothing more is sent. A path that does not exist is an `error`, before anything is sent.
 - The exit code is 0 only when every file was sent or skipped.
-- Without `--wait`, beam gives up after about 20 seconds without a connection. With it, beam keeps trying until the other PC is there.
+- Without `--wait`, beam gives up after about 30 seconds without a connection. With it, beam keeps trying until the other PC is there.
 
 ## beam link --json \<path>...
 
