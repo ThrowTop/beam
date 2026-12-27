@@ -96,7 +96,8 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   firewall first (`open_firewall_to_lan_client` in hyperdht-cpp's `server.cpp`).
 - Keep owner guidance here or in `docs/`, never in an agent's own memory.
 - Commit messages carry no co-author line and no mention of an AI tool (owner).
-- Commit locally; push only when the owner asks. `origin` is `ThrowTop/beam` on GitHub: public, MIT, with the
+- Commit locally; push only when the owner asks. Before a push or a release, even one that was asked for, build locally and let the owner
+  try that build first (owner). `origin` is `ThrowTop/beam` on GitHub: public, MIT, with the
   releases (owner). Nothing private goes in; notes about the owner's own PCs belong in `docs/local.md`, which git ignores.
 - `README.md` is for users, in the style of `keetv2-releases` (owner). Its pictures show made-up names and files
   only, never the owner's. A claim about CPU or memory is measured first. Releases are built on GitHub only (owner): `.github/workflows/release.yml`.
