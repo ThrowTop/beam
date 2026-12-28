@@ -116,6 +116,8 @@ public:
     void set_ssh(const Key& peer, bool on);  // Whether it may use this PC's SSH server
 
     void send(const Key& peer, std::vector<std::string> paths);
+    bool can_verify(uint64_t transfer) const { return sent_.contains(transfer); }
+    void verify(uint64_t transfer);  // Compares what was sent with what the other PC has.
     void share(std::vector<std::string> paths);  // Makes a link and copies it.
     void stop_sharing(uint64_t link);
     // Both return what is wrong, or an empty string.
@@ -173,6 +175,11 @@ private:
     std::map<uint64_t, std::unique_ptr<Share>> shares_;  // By LinkRow::id
     std::map<Key, FolderState> folder_states_;
     uint64_t last_link_ = 0;
+    struct Sent {
+        Key peer;
+        std::vector<std::string> paths;
+    };
+    std::map<uint64_t, Sent> sent_;  // By TransferRow::id, while the row is there
     std::vector<uint64_t> cancelled_;
     std::string next_code_;  // Shown once other PCs can use it
     std::optional<Invite> hosting_, joining_;

@@ -834,6 +834,7 @@ void Window::transfer_row(const TransferRow& row) {
     float x = right_;
     if (!row.stored.empty() && ended) x = button(x, y_ + s(4), id + " show", "Show", [path = row.stored] { shell::show_in_folder(path); }) - s(12);
     if (!row.incoming && !ended) x = button(x, y_ + s(4), id + " cancel", "Cancel", [this, transfer = row.id] { model_.cancel(transfer); }) - s(12);
+    if (row.status == Status::Done && model_.can_verify(row.id)) x = button(x, y_ + s(4), id + " verify", "Verify", [this, transfer = row.id] { model_.verify(transfer); }) - s(12);
     const float text = left_ + s(58), width = x - text;
     const std::string title = (row.title.empty() ? "Files" : row.title) + (row.incoming ? " from " : " to ") + model_.peer_name(row.peer);
     canvas_->text({text, y_, width, s(20)}, to_wide(title), fonts_.body, kPaper);

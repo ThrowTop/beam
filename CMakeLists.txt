@@ -111,6 +111,8 @@ add_executable(beam-clipboard-test EXCLUDE_FROM_ALL tests/clipboard_test.cpp src
 target_link_libraries(beam-clipboard-test PRIVATE beam_core user32)
 add_executable(beam-invite-test EXCLUDE_FROM_ALL tests/invite_test.cpp)
 target_link_libraries(beam-invite-test PRIVATE beam_core)
+add_executable(beam-rogue-test EXCLUDE_FROM_ALL tests/rogue_test.cpp)
+target_link_libraries(beam-rogue-test PRIVATE beam_core)
 add_executable(beam-folder-test EXCLUDE_FROM_ALL tests/folder_test.cpp)
 target_link_libraries(beam-folder-test PRIVATE beam_core)
 if(BEAM_CHECKED)

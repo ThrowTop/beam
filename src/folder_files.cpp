@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <sodium.h>
+
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -9,6 +11,8 @@
 
 #include <algorithm>
 #include <charconv>
+
+#include "config.h"
 
 namespace beam {
 
@@ -45,6 +49,26 @@ std::wstring final_path(HANDLE handle) {
 std::string line(const FileInfo& info, const std::string& name) {
     return std::to_string(info.size) + " " + std::to_string(info.modified) + " " + name + "\n";
 }
+
+// Takes a number and the space after it off the front.
+std::optional<uint64_t> take_number(std::string_view& text) {
+    uint64_t value = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    const size_t used = size_t(result.ptr - text.data());
+    if (result.ec != std::errc{} || used == text.size() || text[used] != ' ') return std::nullopt;
+    text.remove_prefix(used + 1);
+    return value;
+}
+
+// What line() wrote, without the line end.
+std::optional<Entry> read_line(std::string_view text) {
+    const auto size = take_number(text);
+    const auto modified = size ? take_number(text) : std::nullopt;
+    if (!modified || !safe_relative_path(text)) return std::nullopt;
+    return Entry{std::string(text), {*size, *modified}};
+}
+
+fs::path note_path(const fs::path& part) { return fs::path(part).replace_extension(L".safe"); }
 
 }  // namespace
 
@@ -135,16 +159,10 @@ Record Record::load(const fs::path& root) {
             record.files_.erase(name_key(one.substr(2)));
             continue;
         }
-        Entry entry;
-        const char* const stop = one.data() + one.size();
-        const auto size = std::from_chars(one.data(), stop, entry.info.size);
-        if (size.ec != std::errc{} || size.ptr == stop || *size.ptr != ' ') continue;
-        const auto modified = std::from_chars(size.ptr + 1, stop, entry.info.modified);
-        if (modified.ec != std::errc{} || modified.ptr == stop || *modified.ptr != ' ') continue;
-        entry.name.assign(modified.ptr + 1, stop);
-        if (!safe_relative_path(entry.name)) continue;
-        std::string key = name_key(entry.name);
-        record.files_[std::move(key)] = std::move(entry);
+        if (auto entry = read_line(one)) {
+            std::string key = name_key(entry->name);
+            record.files_[std::move(key)] = std::move(*entry);
+        }
     }
     if (lines > 2 * record.files_.size() + 1000) {
         std::string shorter;
@@ -213,6 +231,54 @@ bool put_in_place(const fs::path& part, const fs::path& root, const Entry& entry
     }
     return MoveFileExW(part.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
+
+fs::path part_path(const fs::path& root, const Entry& entry) {
+    Hash id;
+    crypto_generichash_state hash;
+    crypto_generichash_init(&hash, nullptr, 0, id.size());
+    crypto_generichash_update(&hash, reinterpret_cast<const uint8_t*>(&entry.info), sizeof entry.info);
+    crypto_generichash_update(&hash, reinterpret_cast<const uint8_t*>(entry.name.data()), entry.name.size());
+    crypto_generichash_final(&hash, id.data(), id.size());
+    return root / L".beam" / (to_wide(to_code(id).substr(0, 32)) + L".part");
+}
+
+bool save_part(const fs::path& part, const Entry& entry, uint64_t size) {
+    // A handle of its own, so that writing goes on meanwhile. Not when it is finished and moved away by now.
+    if (!file_info(part)) return false;
+    File file = File::open_write(part, true);
+    return file && file.info().value_or(FileInfo{}).size >= size && file.flush() &&
+           write_all(note_path(part), std::to_string(size) + " " + line(entry.info, entry.name));
+}
+
+std::map<fs::path, Entry> load_parts(const fs::path& root) {
+    std::map<fs::path, Entry> kept;
+    std::vector<fs::path> parts, notes;
+    std::error_code error;
+    for (fs::directory_iterator it(root / L".beam", error), end; !error && it != end; it.increment(error)) {
+        if (it->path().extension() == L".part" || it->path().extension() == L".new") parts.push_back(it->path());
+        if (it->path().extension() == L".safe") notes.push_back(it->path());
+    }
+    for (const fs::path& note : notes) {
+        const std::string text = read_all(note).value_or("");
+        std::string_view rest = text;
+        const auto safe = take_number(rest);
+        const auto entry = safe && rest.ends_with('\n') ? read_line(rest.substr(0, rest.size() - 1)) : std::nullopt;
+        const fs::path part = entry ? part_path(root, *entry) : fs::path{};
+        const bool ours = entry && note_path(part) == note && *safe <= entry->info.size && file_info(part).value_or(FileInfo{}).size >= *safe;
+        if (File file = ours ? File::open_write(part) : File{}; file && file.truncate(*safe)) kept[part] = *entry;
+        else DeleteFileW(note.c_str());
+    }
+    for (const fs::path& part : parts)
+        if (!kept.contains(part)) DeleteFileW(part.c_str());
+    return kept;
+}
+
+void delete_part(const fs::path& part) {
+    DeleteFileW(part.c_str());
+    delete_part_note(part);
+}
+
+void delete_part_note(const fs::path& part) { DeleteFileW(note_path(part).c_str()); }
 
 bool keeps_exact_times(const fs::path& folder) {
     const fs::path path = folder / L"time.part";

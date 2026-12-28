@@ -5,7 +5,8 @@
 //
 // Needs playwright-core (npm install playwright-core) next to the work folder or in NODE_PATH, and
 // its Chromium (npx playwright-core install chromium-headless-shell),
-// or BROWSER=<path of a Chromium>. MANY=1 adds a folder of 5,000 files. For example, in build/link-test:
+// or BROWSER=<path of a Chromium>. ONLY=<start of a name>|<another> runs some of the tests.
+// OLD=1: beam.exe is 0.1.4 or older. MANY=1 adds a folder of 5,000 files. For example, in build/link-test:
 //   npm install playwright-core && mkdir work && node ../../tests/link_test.mjs ../release/beam.exe work
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -58,6 +59,27 @@ const title = (page, text, timeout = 40000) =>
   page.waitForFunction((text) => document.querySelector("#receive-title").textContent.startsWith(text), text, { timeout })
     .catch(async () => { throw new Error(`no "${text}": ${await page.textContent("#receive")}`); });
 
+const progress = (page) => page.evaluate(() => document.querySelector("#receive-progress progress").value);
+const reach = (page, value) => page.waitForFunction((value) => document.querySelector("#receive-progress progress").value > value, value, { timeout: 90000 });
+const saved = (page) => page.evaluate(async () => {
+  const out = {};
+  const walk = async (folder, at) => {
+    for await (const [name, entry] of folder.entries()) {
+      if (entry.kind === "directory") { await walk(entry, `${at}${name}/`); continue; }
+      const hash = await crypto.subtle.digest("SHA-256", await (await entry.getFile()).arrayBuffer());
+      out[at + name] = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+  };
+  await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("picked"), "");
+  return out;
+});
+const same = (got, wanted) => {
+  const sorted = (object) => JSON.stringify(Object.entries(object).sort());
+  if (sorted(got) !== sorted(wanted)) throw new Error(`${sorted(got)} instead of ${sorted(wanted)}`);
+};
+const HUGE = 620e6, PART = 256 * 1024 * 1024;
+let huge;
+
 const tests = {
   async "one file, continued after a lost connection"() {
     const shared = share("big.bin"), page = await open(await linkOf(shared), files);
@@ -81,20 +103,94 @@ const tests = {
     await title(page, "3 files");
     await page.click("#download");
     await title(page, "Done");
-    const got = await page.evaluate(async () => {
-      const out = {};
-      const walk = async (folder, at) => {
-        for await (const [name, entry] of folder.entries()) {
-          if (entry.kind === "directory") { await walk(entry, `${at}${name}/`); continue; }
-          const hash = await crypto.subtle.digest("SHA-256", await (await entry.getFile()).arrayBuffer());
-          out[at + name] = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-        }
-      };
-      await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("picked"), "");
-      return out;
+    same(await saved(page), tree);
+
+    // The same files again, from a new link: only what is not there any more, or was changed there.
+    const shared = share("tree");
+    await page.evaluate(async () => {
+      const folder = await (await (await navigator.storage.getDirectory()).getDirectoryHandle("picked")).getDirectoryHandle("tree");
+      await folder.removeEntry("empty");
+      const stream = await (await folder.getFileHandle("a.txt")).createWritable();
+      await stream.write("mine");
+      await stream.close();
     });
-    const sorted = (object) => JSON.stringify(Object.entries(object).sort());
-    if (sorted(got) !== sorted(tree)) throw new Error(JSON.stringify(got));
+    await page.goto(await linkOf(shared));
+    await title(page, "3 files");
+    if (await page.textContent("#download") !== "Download all") throw new Error("another link goes on by itself");
+    await page.click("#download");
+    await title(page, "Done");
+    const { "tree/a.txt": a, ...others } = tree;
+    if (process.env.OLD) return; // It does not tell when a file was changed, so all of them come again.
+    same(await saved(page), { ...others, "tree/a.txt": sha("mine"), "tree/a (2).txt": a });
+  },
+  async "a large file in a folder, after the tab was closed"() {
+    const small = { "tree/a.txt": tree["tree/a.txt"], "tree/sub/b\u00e5.bin": tree["tree/sub/b\u00e5.bin"], "tree/empty": tree["tree/empty"] };
+    const link = await linkOf(share("tree", "huge.bin", "changing too.bin"));
+    let page = await open(link, folders);
+    await title(page, "5 files");
+    await page.click("#download");
+    await reach(page, 0.6);
+    await page.evaluate(() => { window.onbeforeunload = null; });
+    const context = page.context();
+    page = await context.newPage(); // The first tab goes away without a goodbye.
+    await context.pages()[0].close({ runBeforeUnload: false });
+    // The first time, there is no room for the parts and the whole file.
+    await page.addInitScript(peers + folders + `{
+      const write = FileSystemWritableFileStream.prototype.write;
+      window.full = 0;
+      FileSystemWritableFileStream.prototype.write = function (data) {
+        if (data instanceof File && !window.full++) return Promise.reject(new DOMException("full", "QuotaExceededError"));
+        return write.call(this, data);
+      };
+    }`);
+    await page.goto(link);
+    await title(page, "5 files");
+    if (await page.textContent("#download") !== "Continue") throw new Error("it does not offer to go on");
+    await page.click("#download");
+    await title(page, "Downloading");
+    await reach(page, 0.01);
+    const at = await progress(page);
+    await title(page, "Done", 90000);
+    if (at < PART / (HUGE + 4e6)) throw new Error(`started over at ${at}`);
+    if (!(await page.evaluate(() => window.full))) throw new Error("the parts were never put together");
+    same(await saved(page), { ...small, "huge.bin": huge, "changing too.bin": sha("") });
+    return `continued at ${Math.floor(at * 100)}%`;
+  },
+  async "a large file as a download, after a reload"() {
+    const link = await linkOf(share("huge.bin")), page = await open(link, files);
+    await title(page, "1 file");
+    await page.click("#download");
+    await reach(page, 0.6);
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.reload();
+    await title(page, "1 file");
+    if (await page.textContent("#download") !== "Continue") throw new Error("it does not offer to go on");
+    const waiting = page.waitForEvent("download", { timeout: 90000 });
+    await page.click("#download");
+    await reach(page, 0.01);
+    const at = await progress(page);
+    await (await waiting).saveAs(path.join(work, "huge out.bin"));
+    if (sha(fs.readFileSync(path.join(work, "huge out.bin"))) !== huge) throw new Error("wrong content");
+    if (at < PART / HUGE) throw new Error(`started over at ${at}`);
+    await title(page, "Done");
+    return `continued at ${Math.floor(at * 100)}%`;
+  },
+  async "page to page, with files added meanwhile"() {
+    const sender = await open(`${origin}/beam/`, "");
+    await sender.setInputFiles("#files", path.join(work, "big.bin"));
+    await sender.waitForFunction(() => document.querySelector("#share-state").textContent.startsWith("Waiting"), null, { timeout: 20000 });
+    const page = await open(await sender.inputValue("#link"), folders + "delete window.showSaveFilePicker; window.showSaveFilePicker = async () => (await (await navigator.storage.getDirectory()).getDirectoryHandle('picked', { create: true })).getFileHandle('one.bin', { create: true });");
+    await title(page, "1 file");
+    await page.click("#download");
+    await reach(page, 0.2);
+    await sender.setInputFiles("#files", path.join(work, "tree/a.txt"));
+    await title(page, "Done");
+    same(await saved(page), { "one.bin": big });
+  },
+  async "a download that is too large says so first"() {
+    const page = await open(await linkOf(share("big.bin", "tree")), files + "navigator.storage.estimate = async () => ({ quota: 3e7, usage: 1e7 });");
+    await title(page, "4 files");
+    await page.waitForFunction(() => document.querySelector("#receive-hint").textContent.includes("one by one") && document.querySelector("#receive-hint").textContent.includes("room for 20.0 MB only"), null, { timeout: 5000 });
   },
   async "two people at once, then the link ends"() {
     const shared = share("tree/a.txt", "tree/sub/b\u00e5.bin"), link = await linkOf(shared);
@@ -159,7 +255,9 @@ if (origin !== "https://throwtop.dev" || process.env.MANY) tests["5,000 files"] 
 };
 
 let failed = 0;
-await Promise.all(Object.entries(tests).map(async ([name, test]) => {
+const chosen = Object.entries(tests).filter(([name]) => (process.env.ONLY ?? "").split("|").some((start) => name.startsWith(start)));
+if (chosen.some(([name]) => name.startsWith("a large file"))) huge = make("huge.bin", HUGE), make("changing too.bin", 0);
+await Promise.all(chosen.map(async ([name, test]) => {
   const begin = Date.now();
   try { console.log(`PASSED ${name} (${await test() ?? ""} ${((Date.now() - begin) / 1000).toFixed(0)} s)`); }
   catch (error) { failed++; console.log(`FAILED ${name}: ${error.message}`); }

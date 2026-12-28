@@ -443,7 +443,17 @@ void Model::collect_files(std::vector<std::string> paths, std::function<void(std
 }
 
 void Model::send(const Key& peer, std::vector<std::string> paths) {
-    collect_files(std::move(paths), [this, peer](std::vector<SourceFile> files) { node_->send(peer, std::move(files)); });
+    collect_files(paths, [this, peer, paths](std::vector<SourceFile> files) { sent_[node_->send(peer, std::move(files))] = {peer, paths}; });
+}
+
+void Model::verify(uint64_t transfer) {
+    const auto it = sent_.find(transfer);
+    if (it == sent_.end()) return;
+    const Sent sent = std::move(it->second);
+    sent_.erase(it);
+    std::erase_if(rows, [&](const TransferRow& row) { return row.id == transfer; });
+    changed();
+    collect_files(sent.paths, [this, sent](std::vector<SourceFile> files) { sent_[node_->verify(sent.peer, std::move(files))] = sent; });
 }
 
 void Model::share(std::vector<std::string> paths) {
@@ -604,14 +614,17 @@ void Model::copy(const std::string& text) {
 
 void Model::cancel(uint64_t transfer) {
     node_->cancel(transfer);
+    sent_.erase(transfer);
     cancelled_.push_back(transfer);  // An update can still be on its way here.
     std::erase_if(rows, [&](const TransferRow& row) { return row.id == transfer; });
     changed();
 }
 
 void Model::clear_finished() {
-    std::erase_if(rows, [](const TransferRow& row) {
-        return row.status == TransferRow::Status::Done || row.status == TransferRow::Status::Failed;
+    std::erase_if(rows, [this](const TransferRow& row) {
+        const bool ended = row.status == TransferRow::Status::Done || row.status == TransferRow::Status::Failed;
+        if (ended) sent_.erase(row.id);
+        return ended;
     });
     changed();
 }

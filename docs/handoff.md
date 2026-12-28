@@ -56,7 +56,23 @@ ends: the present only, no history. Updated 2026-12-28.
   match in some 55 hours. So nearby pairing needs the same version on both PCs: an older beam shows another number, and
   has no window for the new codes. PCs that are paired already are not affected.
 
+- **Very large transfers** (new, not released, not installed; tried between the PC and the laptop):
+  - No PC sleeps during a transfer, seen in `powercfg /requests` on the laptop. On battery Windows may still do it.
+  - The receiver learns first what is coming, and refuses all of it when it does not fit. Not with an older beam on either side.
+  - "Checking the 50 GB that arrived before" in the row while a file continues. With an older beam only its own half shows.
+  - "Verify" on a finished row, and `beam verify`: both PCs compare hashes. The other PC needs the new version too, and beam says so.
+  - A shared folder goes on in the middle of a file after a restart; a little over 64 MB of it can come again.
+- **The page** (committed in the site, not pushed, so not live): a download goes on after the tab was closed ("Continue") and skips what
+  is there. Files over 256 MB arrive in parts in a folder `beam-unfinished` and are put together at the end, which takes a while and,
+  if there is room, twice the space for a moment. After Cancel the parts stay there. It works with older beams. Their links do not say when
+  a file was changed, so only the same link goes on. Without a folder picker (Firefox, Safari) it says first what does not fit.
+  Chromium keeps the PC awake by itself while connected, seen with Edge on the laptop; other browsers may not, and the page says so.
+
 ## Not tested
+
+- The page in real Firefox and Safari: only Chromium, with the folder picker taken away. The real folder dialog and its question
+  for permission after a reload: the tests use the browser's private storage instead. A real 70 GB file.
+- A power cut during a shared folder's copy: the test only breaks what was not flushed.
 
 - Pairing with a code between two PCs on different networks: tried on one PC only.
 - The shared clipboard with the real clipboards of two PCs, after sleep, and its idle use after 25 minutes.
@@ -70,7 +86,7 @@ ends: the present only, no history. Updated 2026-12-28.
 
 1. A script that tries a build on the laptop: copy, start on its desktop, bring back a picture and the output (offered, not yet answered).
 2. beam between two networks: the laptop on a phone's hotspot.
-3. "Verify" for a finished transfer between paired PCs: both sides compare hashes (owner's idea).
+3. The owner tries the new build; then the page and a release. The page can go first.
 
 No `beam mcp` (owner, 2026-12-26): agents use `ssh` and `scp`.
 

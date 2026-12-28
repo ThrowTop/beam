@@ -41,6 +41,7 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam folder [path]            show or set where received files go
   beam receive                  receive from paired PCs until Ctrl+C
   beam send <name> <path>...    send files and folders
+  beam verify <name> <path>...  compare files sent before with what that PC has
   beam link <path>...           a link that downloads them in any browser, until Ctrl+C
   beam share <folder>           let others keep a read-only copy of a folder, until Ctrl+C
   beam copy <code> <folder>     keep a copy of a shared folder there, until Ctrl+C
@@ -76,6 +77,9 @@ public:
                 line(event.text.empty() ? "Connecting to " + peer + "..." : peer + ": " + event.text + ". Trying again...");
                 break;
             case Kind::Connected: line((event.incoming ? "Connection from " : "Connected to ") + peer + "."); break;
+            case Kind::FileChecking:
+                line((event.verify ? "Comparing " : "Checking what arrived before of ") + event.file + " (" + size_text(double(event.done)) + ")");
+                break;
             case Kind::FileStarted:
                 transfers_[key(event)] = {GetTickCount64(), event.done, 0};
                 line(event.file + " (" + size_text(double(event.size)) + ")" +
@@ -84,6 +88,10 @@ public:
             case Kind::FileProgress: progress(event); break;
             case Kind::FileArrived: break;
             case Kind::FileDone: {
+                if (event.verify) {
+                    line("The same: " + event.file);
+                    break;
+                }
                 const Transfer transfer = transfers_[key(event)];
                 const double seconds = double(GetTickCount64() - transfer.started) / 1000;
                 std::string text = "Done: " + (event.text.empty() ? event.file : display_path(event.text));
@@ -96,7 +104,7 @@ public:
             case Kind::FileFailed: line("Failed: " + event.file + ": " + event.text); break;
             case Kind::SendFinished: break;
             case Kind::Disconnected: break;
-            case Kind::SendFailed: line("Could not send to " + peer + ": " + event.text + "."); break;
+            case Kind::SendFailed: line((event.verify ? "Could not compare with " : "Could not send to ") + peer + ": " + event.text + "."); break;
         }
     }
 
@@ -170,7 +178,7 @@ int fail(const std::string& text) {
     return 1;
 }
 
-int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, uint64_t errors, bool wait) {
+int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, uint64_t errors, bool wait, bool verify = false) {
     // The network thread reads the pairings while receiving; nothing else does.
     auto name = [&config](const Key& key) {
         const Peer* peer = config.find(key);
@@ -211,7 +219,8 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     const Key key = target ? target->key : Key{};
     const std::unique_ptr<Node> node = Node::start(std::move(options), error);
     if (!node) return fail(error);
-    if (target) node->send(key, std::move(files));
+    if (target && verify) node->verify(key, std::move(files));
+    else if (target) node->send(key, std::move(files));
     return finished.wait();
 }
 
@@ -467,13 +476,13 @@ int run(std::vector<std::wstring> args) {
         if (!folder) return fail("that is not the code of a shared folder");
         return run_folder(*config, {false, *folder, {}, std::filesystem::absolute(args[2]).lexically_normal()});
     }
-    if (command == "send" && args.size() >= 3) {
+    if ((command == "send" || command == "verify") && args.size() >= 3) {
         const Peer* peer = config->find(to_utf8(args[1]));
         if (!peer) return fail("no paired PC is called \"" + to_utf8(args[1]) + "\"");
         uint64_t failed = 0;
-        std::optional<std::vector<SourceFile>> files = files_of({args.begin() + 2, args.end()}, failed, "nothing to send");
+        std::optional<std::vector<SourceFile>> files = files_of({args.begin() + 2, args.end()}, failed, command == "send" ? "nothing to send" : "nothing to compare");
         if (!files) return 1;
-        return run_node(*config, peer, std::move(*files), failed, wait);
+        return run_node(*config, peer, std::move(*files), failed, wait, command == "verify");
     }
     std::fputs(kUsage, stderr);
     return 1;

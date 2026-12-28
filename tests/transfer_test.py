@@ -1,8 +1,8 @@
 """End-to-end transfers between beam identities on this PC, over the public HyperDHT network.
 
-python -I tests/transfer_test.py <beam.exe> <empty work folder> [speed-MB]
+python -I tests/transfer_test.py <beam.exe> <empty work folder> [speed-MB] [test]...
 """
-import ctypes, hashlib, json, os, pathlib, subprocess, sys, threading, time, traceback
+import ctypes, hashlib, json, os, pathlib, shutil, subprocess, sys, threading, time, traceback
 
 BEAM, WORK = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
 SPEED_MB = int(sys.argv[3]) if len(sys.argv) > 3 else 512
@@ -119,9 +119,66 @@ def resume():
     assert part < source.stat().st_size, "finished before the kill"
     b.receive()
     out = sender.communicate(timeout=120)[0]
-    assert sender.returncode == 0 and "continuing at" in out, out
+    assert sender.returncode == 0 and "continuing at" in out and out.count("Checking what arrived before of big.bin") == 2, out  # There, then here
+    assert "Checking what arrived before of big.bin" in b.text(), b.text()
     assert digest(source) == digest(b.inbox / "big.bin")
     print(f"resume: killed at {part >> 20} MiB\n{out}")
+    b.kill()
+
+
+def sparse(path, size):
+    """A file that takes no space."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True, capture_output=True)
+    # Not truncate(): Python writes zeros up to there, which fills the drive.
+    subprocess.run(["fsutil", "file", "seteof", str(path), str(size)], check=True, capture_output=True)
+    return path
+
+
+def full():
+    a, b = pcs("full")
+    free = shutil.disk_usage(WORK).free
+    small, huge = make(a.root / "all" / "a small one.bin", 1000), sparse(a.root / "all" / "huge.bin", free + (20 << 30))
+    b.receive()
+    begin = time.time()
+    sent = a.run("send", "b", a.root / "all")
+    assert sent.returncode == 1 and "not enough disk space: " in sent.stdout and sent.stdout.count("Connecting") == 1, sent.stdout
+    assert "not enough disk space: " in b.text() and not (b.inbox / "all").exists(), b.text()
+    # What is there already needs no space.
+    there = sparse(b.inbox / "all" / "huge.bin", huge.stat().st_size)
+    os.utime(there, ns=(huge.stat().st_mtime_ns,) * 2)
+    sent = a.run("send", "b", a.root / "all")
+    assert sent.returncode == 0 and digest(small) == digest(b.inbox / "all" / small.name), sent.stdout
+    b.kill()
+
+
+def verify():
+    a, b = pcs("verify")
+    tree = a.root / "photos é"
+    for name, size in {"empty.txt": 0, "sub/日本.bin": 65537, "sub/big.bin": 90_000_000, "same length.bin": 5000, "gone.txt": 5, "edited.txt": 5}.items():
+        make(tree / name, size)
+    b.receive()
+    make(b.inbox / tree.name / "empty.txt", 3)  # So that it arrives as "empty (2).txt".
+    assert a.run("send", "b", tree).returncode == 0 and (b.inbox / tree.name / "empty (2).txt").exists()
+    good = a.run("verify", "b", tree)
+    assert good.returncode == 0 and good.stdout.count("The same: ") == 6 and "Failed" not in good.stdout, good.stdout
+    there = b.inbox / tree.name
+    changed = there / "same length.bin"
+    times = (changed.stat().st_mtime_ns,) * 2
+    with open(changed, "r+b") as f:  # As a bad drive does it: neither the size nor the time shows it.
+        f.seek(4000)
+        byte = f.read(1)[0]
+        f.seek(4000)
+        f.write(bytes([byte ^ 1]))
+    os.utime(changed, ns=times)
+    (there / "gone.txt").unlink()
+    (there / "edited.txt").write_text("other")
+    bad = a.run("verify", "b", tree)
+    assert bad.returncode == 1 and bad.stdout.count("The same: ") == 3, bad.stdout
+    for name, reason in {"same length.bin": "its contents are different there", "gone.txt": "it is not there", "edited.txt": "it was changed there or here"}.items():
+        assert f"{name}: {reason}" in bad.stdout, bad.stdout
+    assert "Failed" not in b.text(), b.text()
     b.kill()
 
 
@@ -205,7 +262,8 @@ def for_programs():
     (events, code), (others, other_code) = finish(second), finish(third)
     assert code == 0 and events[-1] == {"event": "finished", "sent": 1, "skipped": 300, "failed": 0}, events[-1]
     assert other_code == 0 and others[-1]["sent"] == 1, others[-1]
-    start_at = next(event["done"] for event in events if event.get("file") == "big.bin")
+    start_at = next(event["done"] for event in events if event["event"] == "progress" and event["file"] == "big.bin")
+    assert [event for event in events if event["event"] == "checking"][0]["file"] == "big.bin", events[:5]
     assert start_at >= 40 << 20, f"started over at {start_at}"
     count = sum(event["event"] == "progress" for event in events + others)
     assert count <= 12 * (time.time() - begin) + 6, f"{count} progress lines"
@@ -237,9 +295,12 @@ def attempt(test):
         print(f"FAILED {test.__name__}\n{traceback.format_exc()}", flush=True)
 
 
+tests = [folder, resume, full, verify, stranger, for_programs]
+if len(sys.argv) > 4:  # Only these
+    tests = [test for test in tests if test.__name__ in sys.argv[4:]]
 if SPEED_MB:
     attempt(speed)
-threads = [threading.Thread(target=attempt, args=(test,)) for test in (folder, resume, stranger, for_programs)]
+threads = [threading.Thread(target=attempt, args=(test,)) for test in tests]
 for thread in threads: thread.start()
 for thread in threads: thread.join()
 sys.exit(bool(failed))

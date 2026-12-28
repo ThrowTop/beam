@@ -184,6 +184,47 @@ void normal(const fs::path& work) {
     Sleep(8000);
     check(!stranger.ready() && owner->now().readers == 2 && fs::is_empty(work / L"stranger/.beam"), "without the right secret nobody gets in");
 
+    {
+        // A copy that stops in the middle of a large file, and starts anew.
+        const std::string huge = big(700 << 20, 5);
+        put(from / L"huge.bin", huge);
+        const fs::path third = work / L"third";
+        Pc stops(5, copy_of(share, third), work / L"bin");
+        const auto parts = [&] {
+            std::vector<fs::path> found;
+            std::error_code error;
+            for (const auto& entry : fs::directory_iterator(third / L".beam", error))
+                if (entry.path().extension() == L".safe") found.push_back(entry.path());
+            return found;
+        };
+        check(wait_for([&] { return !parts().empty() && std::stoull(get(parts()[0])) >= 128 << 20; }, 60), "a note says how much is safe");
+        stops.node->set_folders({});
+        Sleep(500);
+        const uint64_t safe = std::stoull("0" + (parts().empty() ? "" : get(parts()[0])));
+        check(safe >= 128 << 20 && !fs::exists(third / L"huge.bin"), "it stopped in the middle, " + std::to_string(safe >> 20) + " MiB safe");
+        // Whatever is after that may be broken after a power cut.
+        const fs::path part = parts().empty() ? third : fs::path(parts()[0]).replace_extension(L".part");
+        const uint64_t size = file_info(part).value_or(FileInfo{}).size;
+        if (File file = File::open_write(part); check(size > safe && file && file.seek(safe), "more than that arrived")) {
+            const std::string zeros(size_t(size - safe), '\0');
+            file.write(zeros.data(), zeros.size());
+        }
+        std::atomic<uint64_t> most = 0;
+        std::atomic<bool> stop = false;
+        std::thread look([&] {
+            for (; !stop; Sleep(1))
+                if (const FolderState now = stops.now(); now.status == FolderState::Status::Copying) most = std::max<uint64_t>(most, now.left_size);
+        });
+        stops.node->set_folders({copy_of(share, third)});
+        check(wait_for([&] { return stops.ready() && fs::exists(third / L"huge.bin"); }, 60), "it goes on");
+        stop = true;
+        look.join();
+        check(get(third / L"huge.bin") == huge, "with the right contents");
+        check(most > 0 && most < (735 << 20) - safe, "without what was safe, " + std::to_string(most >> 20) + " MiB were left");
+        std::error_code error;
+        check(parts().empty() && !fs::exists(part, error), "nothing is left behind");
+    }
+
     owner->node->set_folders({});
     check(wait_for([&] { return reader.now().status == FolderState::Status::Waiting; }, 20), "readers wait while it is off");
     fs::remove(from / L"many/6.txt");

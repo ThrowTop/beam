@@ -20,6 +20,8 @@
 #include <mutex>
 #include <thread>
 
+#include "awake.h"
+
 namespace beam {
 
 namespace {
@@ -49,6 +51,9 @@ std::string to_base64(const uint8_t* data, size_t size) {
     text.pop_back();  // The terminator
     return text;
 }
+
+// JavaScript's time; a FILETIME is more than its numbers can hold.
+int64_t unix_ms(uint64_t filetime) { return int64_t(filetime / 10000) - 11'644'473'600'000; }
 
 std::optional<Bytes> from_base64(const std::string& text) {
     Bytes bytes(text.size());
@@ -298,7 +303,7 @@ struct Share::Impl {
     std::vector<char> block = std::vector<char>(kRead);
     ShareState shown;
     Clock::time_point shown_at{};
-    bool awake = false;
+    Awake awake;
 
     void run() {
         auto next_ping = Clock::now() + kPing;
@@ -325,7 +330,7 @@ struct Share::Impl {
             show(now);
         }
         for (const auto& guest : guests) close(*guest);
-        if (awake) SetThreadExecutionState(ES_CONTINUOUS);
+        awake.set(false);  // On this thread
     }
 
     void show(Clock::time_point now) {
@@ -344,10 +349,7 @@ struct Share::Impl {
             }
             if (receiver.state != Receiver::State::Left || receiver.total > 0) state.receivers.push_back(receiver);
         }
-        if (receiving != awake) {  // Windows does not sleep during a download.
-            SetThreadExecutionState(receiving ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
-            awake = receiving;
-        }
+        awake.set(receiving);
         if (state == shown) return;
         // Progress alone can wait a moment.
         const bool same_people = state.status == shown.status && std::ranges::equal(state.receivers, shown.receivers, {}, &Receiver::state, &Receiver::state);
@@ -556,7 +558,8 @@ struct Share::Impl {
                 guest.file = File::open_read(source.path);
                 const std::optional<FileInfo> info = guest.file ? guest.file.info() : std::nullopt;
                 // Changed since the link was made: the receiver was promised another size.
-                if (!info || info->size != source.size || !guest.file.seek(guest.position)) return next(guest, "failed");
+                if (!info || info->size != source.size || !guest.file.seek(guest.position) ||
+                    (guest.position > 0 && info->modified != source.modified)) return next(guest, "failed");
             }
             const size_t size = size_t(std::min<uint64_t>(kRead, source.size - guest.position));
             for (size_t filled = 0; filled < size;) {
@@ -595,7 +598,7 @@ struct Share::Impl {
             size = 0;
         };
         for (const SourceFile& file : files) {
-            json entry{{"path", file.name}, {"size", file.size}};
+            json entry{{"path", file.name}, {"size", file.size}, {"modified", unix_ms(file.modified)}};
             const size_t length = dump(entry).size() + 1;
             if (size && size + length > kListPart) flush(false);
             part.push_back(std::move(entry));

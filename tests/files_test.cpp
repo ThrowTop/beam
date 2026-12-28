@@ -12,11 +12,13 @@
 
 #include "app/drop.h"
 #include "app/menus.h"
+#include "awake.h"
 #include "config.h"
 #include "discovery.h"
 #include "files.h"
 #include "folder_files.h"
 #include "report.h"
+#include "transfers.h"
 #include "update.h"
 
 int main() {
@@ -92,6 +94,83 @@ int main() {
         check(beam::make_plan(root, {{key, {}, shared}}, true).removed.size() == 1, "deleted there, unchanged here");
         check(beam::make_plan(root, {{key, {}, shared}}, false).removed.empty(), "an incomplete list deletes nothing");
         check(beam::make_plan(root, {{key, {}, beam::Entry{"a.txt", {5, 1}}}}, true).removed.empty(), "deleted there, changed here");
+    }
+    {
+        // Downloads of shared folders, over a restart.
+        const auto root = home / "parts", hidden = root / ".beam";
+        std::filesystem::create_directories(hidden);
+        const beam::Entry good{"sub/b\xc3\xa5t 1.bin", {1000, 77}}, short_one{"short", {1000, 77}}, no_note{"none", {1000, 77}}, broken{"broken", {1000, 77}};
+        const auto path = [&](const beam::Entry& entry) { return beam::part_path(root, entry); };
+        const std::string text(600, 'x');
+        for (const auto& entry : {good, short_one, no_note, broken}) beam::write_all(path(entry), text);
+        {
+            beam::File writer = beam::File::open_write(path(good), true);  // As while it is downloaded
+            check(beam::save_part(path(good), good, 500), "a part is saved while it is written");
+        }
+        check(!beam::save_part(path(good), good, 601) && !beam::save_part(path({"gone", {1, 1}}), {"gone", {1, 1}}, 1) &&
+                  !std::filesystem::exists(path({"gone", {1, 1}})), "what is not there cannot be saved");
+        check(beam::save_part(path(short_one), short_one, 600), "save");
+        beam::write_all(path(short_one), text.substr(0, 300));
+        for (const char* note : {"", "500", "500 1000 77 ../out\n", "500 1000 77 good\n", "500 1000 77 broken", "2000 1000 77 broken\n", "601 1000 77 broken\n", "-1 1000 77 broken\n"}) {
+            beam::write_all(path(broken), text);
+            beam::write_all(std::filesystem::path(path(broken)).replace_extension(L".safe"), note);
+            if (note != std::string("")) continue;
+            const auto kept = beam::load_parts(root);
+            check(kept.size() == 1 && kept.contains(path(good)) && kept.at(path(good)) == good, "only the part that is safe stays");
+            check(beam::file_info(path(good))->size == 500, "and only as much of it as is safe");
+        }
+        check(beam::load_parts(root).size() == 1, "a broken note counts for nothing");
+        check(std::distance(std::filesystem::directory_iterator(hidden), {}) == 2, "nothing else is left");
+        beam::delete_part(path(good));
+        check(std::filesystem::is_empty(hidden) && beam::load_parts(root).empty() && beam::load_parts(home / "nothing").empty(), "no parts");
+
+        std::vector<std::string> errors;
+        beam::write_all(root / "sub" / "x", "1");
+        std::filesystem::create_directories(root / "sub");
+        beam::write_all(root / "sub" / "x", "12");
+        for (const auto& items : {root / "sub", root / "sub" / "x"}) {
+            const auto files = beam::collect({items}, errors);
+            check(files.size() == 1 && beam::FileInfo{files[0].size, files[0].modified} == beam::file_info(root / "sub" / "x"), "size and time of a file to send");
+        }
+    }
+    {
+        const auto state = [] {  // Setting it returns what it was.
+            const EXECUTION_STATE was = SetThreadExecutionState(ES_CONTINUOUS);
+            SetThreadExecutionState(was);
+            return was;
+        };
+        const EXECUTION_STATE on = ES_CONTINUOUS | ES_SYSTEM_REQUIRED;
+        beam::Awake one;
+        {
+            beam::Awake two;
+            one.set(true);
+            one.set(true);
+            two.set(true);
+            one.set(false);
+            check(state() == on, "no sleep while one still runs");
+        }
+        check(state() == ES_CONTINUOUS, "sleep after the last");
+        one.set(true);
+        check(state() == on, "and again");
+    }
+    {
+        using Kind = beam::Event::Kind;
+        beam::Transfers transfers;
+        uint64_t now = 1000;
+        const auto tell = [&](Kind kind, bool verify, uint64_t done, const char* text = "") {
+            return transfers.apply({kind, false, 1, key, "big.bin", text, done, 80'000'000'000, 2, 100'000'000'000, verify}, now);
+        };
+        tell(Kind::Connected, false, 0);
+        const auto checking = tell(Kind::FileChecking, false, 50'000'000'000);  // At once, although something was shown just now
+        check(checking && checking->detail == "Checking the 50.0 GB that arrived before", "a row while a large file is checked");
+        check(!tell(Kind::FileChecking, false, 1000), "small ones do not flicker");
+        tell(Kind::SendFailed, false, 0);
+        check(tell(Kind::FileChecking, true, 80'000'000'000)->detail == "Comparing big.bin, 80.0 GB", "a row while comparing");
+        tell(Kind::FileDone, true, 0);
+        check(tell(Kind::SendFinished, true, 0)->detail == "The same on both PCs: 1 file, 80.0 GB", "a row after comparing");
+        tell(Kind::FileFailed, true, 0, "it is not there");
+        const auto bad = tell(Kind::SendFinished, true, 0);
+        check(bad && bad->status == beam::TransferRow::Status::Failed && bad->detail == "1 file not the same, big.bin: it is not there", "a row after a difference");
     }
     {
         const auto filey = home / "Filey", actions = filey / "Actions" / "Actions.conf";
@@ -206,6 +285,8 @@ int main() {
         tell(Kind::Connecting, "", 0, 0, "not online");
         check(last() == R"({"event":"connecting","peer":"lap\"top\\","problem":"not online"})", "json: a failed attempt");
         tell(Kind::Connected);
+        tell(Kind::FileChecking, "a", 400, 1000);
+        check(last() == R"({"event":"checking","file":"a","bytes":400})", "json: checking");
         tell(Kind::FileStarted, "a", 400, 1000);
         check(last() == R"({"event":"progress","file":"a","done":400,"total":2000,"files":0,"total_files":5,"speed":0})", "json: what was there counts");
         const size_t before = lines.size();

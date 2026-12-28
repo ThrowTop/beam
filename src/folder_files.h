@@ -74,6 +74,14 @@ Plan make_plan(const std::filesystem::path& root, const std::vector<Compare>& na
 bool put_in_place(const std::filesystem::path& part, const std::filesystem::path& root, const Entry& entry,
                   const std::optional<FileInfo>& recorded);
 
+// Downloads on their way, in the copy's hidden folder. After a power cut such a file can have its full length but not its
+// contents, so a note beside it says how much of it the drive really has: only that much counts after a restart.
+std::filesystem::path part_path(const std::filesystem::path& root, const Entry& entry);
+bool save_part(const std::filesystem::path& part, const Entry& entry, uint64_t size);  // Can take seconds.
+std::map<std::filesystem::path, Entry> load_parts(const std::filesystem::path& root);  // Deletes those without a note.
+void delete_part(const std::filesystem::path& part);
+void delete_part_note(const std::filesystem::path& part);
+
 // Whether a file there keeps the time it is given. A USB stick rounds it, and every file would look changed.
 bool keeps_exact_times(const std::filesystem::path& folder);
 void mark_from_internet(const std::filesystem::path& path);  // Windows then warns before it runs a program.

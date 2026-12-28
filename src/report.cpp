@@ -64,6 +64,9 @@ void SendReport::show(const Event& event, uint64_t now) {
             measured_at_ = now;
             measured_ = moved_;
             break;
+        case Kind::FileChecking:
+            print_(line({{"event", "checking"}, {"file", event.file}, {"bytes", event.done}}));
+            break;
         case Kind::FileStarted:
             file_at(event, event.done);
             progress(now, false);

@@ -8,10 +8,13 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
+#include "awake.h"
 #include "background.h"
 #include "clips.h"
+#include "folder_files.h"
 #include "folders.h"
 #include "invite.h"
 #include "tunnel.h"
@@ -28,6 +31,11 @@ namespace {
 // every offer with exactly one Have, Stored or Refuse, and the sender waits for it before the next
 // Offer; a Refuse can come at any point after the Offer. The stream already authenticates every byte; the only hash is over the part
 // a resumed file already has, which shows it is still the same file.
+//
+// Added later, without a new version. A Begin before the first Offer is the plan, everything the sender is going to offer:
+// last u8 (0: more of it follows), total u64, then repeated: size u64, modified u64, length u16, name. Older receivers ignore
+// it. Only a sender that sent one gets Full or, for an Offer, Checking.
+// Verify is answered with Checking and then Sum, or with Refuse. An older receiver hangs up.
 constexpr uint8_t kVersion = 1;
 enum class Type : uint8_t {
     Offer = 1,   // version u8, size u64, modified u64, name (UTF-8)
@@ -39,6 +47,10 @@ enum class Type : uint8_t {
     End = 7,
     Stored = 8,
     Cancel = 9,  // the sender gives up on this file; answered with Refuse
+    Full = 11,      // reason (UTF-8); the plan does not fit on the receiver's drive, and nothing of it is taken
+    Verify = 12,    // as Offer, for a file sent before
+    Checking = 13,  // bytes u64: the receiver reads that much of the file now, and answers after that
+    Sum = 14,       // hash[32] of the whole file
     Tunnel = 10,  // instead of the first Offer: the rest of this connection is for tunnel.h
     Clips = 20,   // the same for clips.h
 };
@@ -48,6 +60,7 @@ constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libu
 constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
 constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr size_t kMaxTunnels = 32;
+constexpr int kMaxCopies = 100;  // Names like "a (2).txt" to look for
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
 
 struct Retry;
@@ -58,6 +71,7 @@ struct Job {
     Key peer{};
     uint64_t total_size = 0;
     bool cancelled = false;
+    bool verify = false;
     std::vector<SourceFile> files;
     size_t index = 0;
     int failures = 0;
@@ -91,7 +105,32 @@ struct Link : std::enable_shared_from_this<Link> {
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
     std::unique_ptr<beam::Tunnel> tunnel;
     std::shared_ptr<beam::Clips::Link> clips;
+    Awake awake;               // From the first file until the connection is gone
+    std::stop_source hashing;  // The hash that is still wanted
+
+    // Receiving: the plan
+    bool planned = false;
+    uint64_t needed = 0;       // Of what came so far, without what is here already
+    std::string first_needed;
+
+    // Verifying
+    bool hashed = false;       // Ours is ready, or could not be read.
+    std::optional<Hash> ours, theirs;
 };
+
+uint64_t saturating_add(uint64_t a, uint64_t b) { return a + b < a ? UINT64_MAX : a + b; }
+
+// Named after who sends what, so the same file continues after a reconnect or a restart.
+fs::path partial_path(const fs::path& folder, const Key& peer, const FileInfo& info, const std::string& name) {
+    Hash id;
+    crypto_generichash_state state;
+    crypto_generichash_init(&state, nullptr, 0, id.size());
+    crypto_generichash_update(&state, peer.data(), peer.size());
+    crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(&info), sizeof info);
+    crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(name.data()), name.size());
+    crypto_generichash_final(&state, id.data(), id.size());
+    return folder / L".beam" / (to_wide(to_code(id).substr(0, 32)) + L".part");
+}
 
 const char* connect_error_text(int error) {
     switch (error) {
@@ -135,11 +174,16 @@ struct Node::Impl {
     }
     static Event event_of(const Link& link, Event::Kind kind, std::string text = {}) {
         return {kind, !link.job, link.id, link.peer, link.name, std::move(text), link.offset, link.info.size,
-                link.job ? link.job->files.size() : 0, link.job ? link.job->total_size : 0};
+                link.job ? link.job->files.size() : 0, link.job ? link.job->total_size : 0, link.job && link.job->verify};
     }
     void emit(const Link& link, Event::Kind kind, std::string text = {}) { emit(event_of(link, kind, std::move(text))); }
     void emit(const Job& job, Event::Kind kind, std::string text = {}) {
-        emit({kind, false, job.id, job.peer, {}, std::move(text), 0, 0, job.files.size(), job.total_size});
+        emit({kind, false, job.id, job.peer, {}, std::move(text), 0, 0, job.files.size(), job.total_size, job.verify});
+    }
+    void emit_checking(const Link& link, uint64_t size) {
+        Event event = event_of(link, Event::Kind::FileChecking);
+        event.done = size;
+        emit(std::move(event));
     }
     uint64_t next_id() {
         std::lock_guard lock(mutex);
@@ -351,7 +395,9 @@ struct Node::Impl {
             [](void* data) {
                 auto* link = static_cast<Link*>(data);
                 link->node->emit(*link, Event::Kind::Connected);
-                if (link->job) link->node->offer_next(*link);
+                if (!link->job) return;
+                link->node->send_plan(*link);
+                link->node->offer_next(*link);
             },
             [](const uint8_t* bytes, size_t size, void* data) {
                 const auto link = static_cast<Link*>(data)->shared_from_this();
@@ -373,14 +419,19 @@ struct Node::Impl {
     void on_closed(const std::shared_ptr<Link>& link) {
         link->stream = nullptr;
         link->file.close();
+        link->hashing.request_stop();
+        link->awake.set(false);
         if (link->tunnel) link->tunnel->closed();
         if (link->clips) Clips::closed(*link->clips);
         std::erase(links, link);
-        if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle)
+        if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle && !link->name.empty())
             emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
         if (!link->job) emit(*link, Event::Kind::Disconnected);
         if (!link->job || link->state == Link::State::Ending) return;
         if (link->cancelled) ++link->job->index;  // Its failure was reported.
+        // The answer to a Verify comes at once, except from a beam that does not know it.
+        if (link->job->verify && link->state == Link::State::Offered)
+            return finish(link->job, Event::Kind::SendFailed, "the other PC does not answer; it needs the newest beam too");
         retry(link->job, "the connection was lost");
     }
 
@@ -397,11 +448,13 @@ struct Node::Impl {
         if (link.stream) hyperdht_stream_close(link.stream);
     }
 
-    void hash_file(Link& link, fs::path path, uint64_t size, std::function<void(std::optional<Hash>)> done) {
+    void hash_file(Link& link, File file, uint64_t size, std::function<void(std::optional<Hash>)> done) {
         link.state = Link::State::Hashing;
-        in_background(&loop, [path = std::move(path), size] { return hash_prefix(path, size); },
-                      [link = link.shared_from_this(), done = std::move(done)](std::optional<Hash> hash) {
-            if (link->stream && link->state == Link::State::Hashing) done(hash);
+        link.hashing.request_stop();
+        link.hashing = {};
+        in_background(&loop, [file = std::move(file), size, stop = link.hashing.get_token()]() mutable { return hash_prefix(std::move(file), size, stop); },
+                      [link = link.shared_from_this(), stop = link.hashing.get_token(), done = std::move(done)](std::optional<Hash> hash) {
+            if (link->stream && link->state == Link::State::Hashing && !stop.stop_requested()) done(hash);
         });
     }
 
@@ -415,9 +468,26 @@ struct Node::Impl {
 
     // Sending
 
+    void send_plan(Link& link) {
+        const Job& job = *link.job;
+        if (job.verify || job.index >= job.files.size()) return;
+        uint64_t total = 0;
+        for (size_t i = job.index; i < job.files.size(); ++i) total += job.files[i].size;
+        for (size_t i = job.index; i < job.files.size();) {
+            Writer files(uint8_t(0));  // Its first byte is not sent.
+            for (; i < job.files.size() && files.data().size() < kChunk / 2; ++i) {
+                const SourceFile& file = job.files[i];
+                files.u64(file.size).u64(file.modified).u16(uint16_t(file.name.size())).text(file.name);
+            }
+            write(link, Writer(Type::Begin).u8(i == job.files.size()).u64(total).bytes(files.data().data() + 1, files.data().size() - 1));
+        }
+    }
+
     void offer_next(Link& link) {
         Job& job = *link.job;
         link.file.close();
+        link.hashing.request_stop();
+        link.awake.set(job.index < job.files.size());
         for (; job.index < job.files.size(); ++job.index) {
             const SourceFile& source = job.files[job.index];
             link.name = source.name;
@@ -436,7 +506,9 @@ struct Node::Impl {
             }
             link.info = *info;
             link.state = Link::State::Offered;
-            write(link, Writer(Type::Offer).u8(kVersion).u64(info->size).u64(info->modified).text(source.name));
+            link.hashed = false;
+            link.ours = link.theirs = std::nullopt;
+            write(link, Writer(job.verify ? Type::Verify : Type::Offer).u8(kVersion).u64(info->size).u64(info->modified).text(source.name));
             return;
         }
         link.state = Link::State::Ending;
@@ -451,7 +523,30 @@ struct Node::Impl {
     }
 
     bool on_answer(Link& link, Type type, Reader& reader) {
+        const bool verify = link.job->verify;
+        if (verify && (type == Type::Accept || type == Type::Have || type == Type::Stored)) return false;
         switch (type) {
+            case Type::Full:
+                fail_link(link, reader.text());
+                return true;
+            case Type::Checking: {
+                const uint64_t size = reader.u64();
+                if (!reader.complete() || link.state != Link::State::Offered || size > link.info.size) return false;
+                emit_checking(link, size);
+                // Both PCs read it at the same time.
+                if (verify) hash_file(link, std::move(link.file), link.info.size, [this, &link](std::optional<Hash> hash) {
+                    link.state = Link::State::Idle;
+                    link.hashed = true;
+                    link.ours = hash;
+                    compare(link);
+                });
+                return true;
+            }
+            case Type::Sum:
+                link.theirs = reader.hash();
+                if (!verify || !reader.complete() || (link.state != Link::State::Hashing && link.state != Link::State::Idle)) return false;
+                compare(link);
+                return true;
             case Type::Accept: {
                 const uint64_t offset = reader.u64();
                 const Hash theirs = reader.hash();
@@ -459,7 +554,8 @@ struct Node::Impl {
                 if (offset == 0) {
                     begin_sending(link, 0);
                 } else {
-                    hash_file(link, link.job->files[link.job->index].path, offset, [this, &link, offset, theirs](std::optional<Hash> ours) {
+                    emit_checking(link, offset);
+                    hash_file(link, File::open_read(link.job->files[link.job->index].path), offset, [this, &link, offset, theirs](std::optional<Hash> ours) {
                         begin_sending(link, ours == theirs ? offset : 0);
                     });
                 }
@@ -482,6 +578,13 @@ struct Node::Impl {
             default:
                 return false;
         }
+    }
+
+    void compare(Link& link) {
+        if (!link.hashed || !link.theirs) return;
+        if (link.ours == link.theirs) emit(link, Event::Kind::FileDone);
+        else emit(link, Event::Kind::FileFailed, link.ours ? "its contents are different there" : "cannot read it");
+        next_file(link);
     }
 
     void begin_sending(Link& link, uint64_t offset) {
@@ -589,8 +692,18 @@ struct Node::Impl {
                 on_offer(link);
                 return true;
             }
+            case Type::Verify: {
+                if (link.state != Link::State::Idle) return false;
+                const uint8_t version = reader.u8();
+                const uint64_t file_size = reader.u64();
+                const uint64_t modified = reader.u64();
+                const std::string name = reader.text();
+                if (version != kVersion || !reader.complete()) return false;
+                on_verify(link, name, {file_size, modified});
+                return true;
+            }
             case Type::Begin: {
-                if (link.state == Link::State::Idle) return true;
+                if (link.state == Link::State::Idle) return !link.name.empty() || on_plan(link, reader);
                 const uint64_t offset = reader.u64();
                 if (!reader.complete() || link.state != Link::State::WaitingForBegin) return false;
                 if (offset != 0 && offset != link.accepted) return false;
@@ -628,12 +741,73 @@ struct Node::Impl {
 
     void refuse(Link& link, std::string reason) {
         link.file.close();
+        link.hashing.request_stop();
         link.state = Link::State::Idle;
         write(link, Writer(Type::Refuse).text(reason));
         emit(link, Event::Kind::FileFailed, std::move(reason));
     }
 
+    // Whether all of a send fits, so that it does not end hours later for want of space.
+    bool on_plan(Link& link, Reader& reader) {
+        const bool last = reader.u8() != 0;
+        const uint64_t total = reader.u64();
+        link.planned = true;
+        const fs::path folder = long_path(options.folder(link.peer));
+        std::error_code error;
+        fs::create_directories(folder, error);
+        const fs::space_info space = fs::space(folder, error);
+        const bool tight = !error && total > space.available;
+        while (reader.more()) {
+            FileInfo info{reader.u64(), 0};
+            info.modified = reader.u64();
+            const uint16_t length = reader.u16();
+            const std::string name = reader.text(length);
+            const std::optional<fs::path> relative = tight ? safe_relative_path(name) : std::nullopt;
+            if (!relative || file_info(folder / *relative) == info) continue;
+            const uint64_t present = file_info(partial_path(folder, link.peer, info, name)).value_or(FileInfo{}).size;
+            link.needed = saturating_add(link.needed, info.size - std::min(present, info.size));
+            if (link.first_needed.empty()) link.first_needed = name;
+        }
+        if (!reader.complete()) return false;
+        if (!last || !tight || link.needed <= space.available) return true;
+        const std::string reason = "not enough disk space: " + size_text(double(link.needed)) + " needed, " + size_text(double(space.available)) + " free";
+        link.name = link.first_needed;
+        link.state = Link::State::Ending;
+        write(link, Writer(Type::Full).text(reason));
+        emit(link, Event::Kind::FileFailed, reason);
+        hyperdht_stream_close(link.stream);
+        return true;
+    }
+
+    void on_verify(Link& link, const std::string& name, const FileInfo& info) {
+        link.awake.set(true);
+        const auto no = [&](const char* reason) { write(link, Writer(Type::Refuse).text(reason)); };
+        const std::optional<fs::path> relative = safe_relative_path(name);
+        if (!relative) return no("Windows does not allow this file name");
+        const fs::path folder = long_path(options.folder(link.peer));
+        // It has another name when its own was taken.
+        bool other = false;
+        for (int copy = 1; copy <= kMaxCopies; ++copy) {
+            const fs::path path = copy_name(*relative, copy);
+            const std::optional<FileInfo> here = file_info(folder / path);
+            if (!here && copy > 1) break;
+            other = other || here;
+            if (here != info) continue;
+            std::string text = to_utf8(path.native());
+            std::ranges::replace(text, '\\', '/');
+            File file = open_inside(folder, text);
+            if (!file) return no("it cannot be read there");
+            write(link, Writer(Type::Checking).u64(info.size));
+            return hash_file(link, std::move(file), info.size, [this, &link](std::optional<Hash> hash) {
+                link.state = Link::State::Idle;
+                write(link, hash ? Writer(Type::Sum).bytes(hash->data(), hash->size()) : Writer(Type::Refuse).text("it cannot be read there"));
+            });
+        }
+        no(other ? "it was changed there or here" : "it is not there");
+    }
+
     void on_offer(Link& link) {
+        link.awake.set(true);
         const std::optional<fs::path> relative = safe_relative_path(link.name);
         if (!relative) return refuse(link, "Windows does not allow this file name");
         const fs::path folder = long_path(options.folder(link.peer));
@@ -644,16 +818,7 @@ struct Node::Impl {
             return;
         }
 
-        // Named after who sends what, so the same file continues after a reconnect or a restart.
-        Hash id;
-        crypto_generichash_state state;
-        crypto_generichash_init(&state, nullptr, 0, id.size());
-        crypto_generichash_update(&state, link.peer.data(), link.peer.size());
-        crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(&link.info), sizeof link.info);
-        crypto_generichash_update(&state, reinterpret_cast<const uint8_t*>(link.name.data()), link.name.size());
-        crypto_generichash_final(&state, id.data(), id.size());
-        const fs::path partials = folder / L".beam";
-        link.partial = partials / (to_wide(to_code(id).substr(0, 32)) + L".part");
+        link.partial = partial_path(folder, link.peer, link.info, link.name);
 
         // After a lost connection the sender can be back before we notice the old one is dead.
         for (const auto& other : links) {
@@ -664,7 +829,7 @@ struct Node::Impl {
         }
 
         std::error_code error;
-        fs::create_directories(partials, error);
+        fs::create_directories(link.partial.parent_path(), error);
         link.file = File::open_write(link.partial);
         if (!link.file) return refuse(link, last_error_text(GetLastError()));
         uint64_t present = link.file.info().value_or(FileInfo{}).size;
@@ -676,7 +841,9 @@ struct Node::Impl {
         if (present == 0) {
             accept(link, {});
         } else {
-            hash_file(link, link.partial, present, [this, &link](std::optional<Hash> hash) {
+            emit_checking(link, present);
+            if (link.planned) write(link, Writer(Type::Checking).u64(present));
+            hash_file(link, File::open_read(link.partial), present, [this, &link](std::optional<Hash> hash) {
                 if (!hash) link.accepted = 0;
                 accept(link, hash.value_or(Hash{}));
             });
@@ -720,8 +887,13 @@ Node::~Node() {
     if (!impl_->closed) impl_.release();
 }
 
-uint64_t Node::send(const Key& peer, std::vector<SourceFile> files) {
+uint64_t Node::send(const Key& peer, std::vector<SourceFile> files) { return add_job(peer, std::move(files), false); }
+
+uint64_t Node::verify(const Key& peer, std::vector<SourceFile> files) { return add_job(peer, std::move(files), true); }
+
+uint64_t Node::add_job(const Key& peer, std::vector<SourceFile> files, bool verify) {
     auto job = std::make_shared<Job>();
+    job->verify = verify;
     job->peer = peer;
     job->files = std::move(files);
     for (const SourceFile& file : job->files) job->total_size += file.size;

@@ -42,7 +42,7 @@ Drop files on "Anyone, with a link" and paste the link in a chat. It opens in a 
 <td valign="top">
 
 ### It picks up where it stopped
-Connection lost in the middle of 80 GB? It continues from there. PC off? beam keeps trying until it is back.
+Connection lost in the middle of 80 GB? It continues from there. PC off? beam keeps trying until it is back. Neither PC goes to sleep in the middle.
 
 </td>
 <td valign="top">
@@ -103,6 +103,14 @@ how far they are. The link works until you press Stop or quit beam.
 
 No Windows? [throwtop.dev/beam](https://throwtop.dev/beam) sends files from one browser to another in the same way.
 
+In Chrome and Edge on a computer, a large download goes on where it stopped even after the tab was closed: open the link again and
+press **Continue**. Other browsers can be too small for very large files; the page then says so first.
+
+## Check that it arrived whole
+
+Press **Verify** next to a finished transfer. Both PCs read the files again and compare them, so it also finds what was changed,
+deleted or damaged since. For large files that takes a while.
+
 ## Share a folder
 
 1. Under **Shared folders**, press **Share a folder**, then **Copy code**, and send the code to whoever should have it.
@@ -143,6 +151,7 @@ Prefer a terminal? `beam.exe` is also a command:
 
 ```
 beam send laptop C:\photos     # to your own PC
+beam verify laptop C:\photos   # compare what you sent with what is there now
 beam link C:\photos            # a download link for anyone, until Ctrl+C
 beam nearby                    # PCs with beam open on this network
 beam receive                   # receive without the app; not while the app runs

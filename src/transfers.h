@@ -33,7 +33,7 @@ private:
         uint64_t finished_size = 0;
         uint64_t files = 0;    // Stored or already there
         uint64_t failed = 0;
-        std::string last_failure;
+        std::string last_failure, last_failed;
         uint64_t shown_at = 0;
         uint64_t measured_at = 0;
         uint64_t measured_size = 0;

@@ -7,6 +7,7 @@
 #include <deque>
 #include <set>
 
+#include "awake.h"
 #include "background.h"
 #include "folder_files.h"
 #include "wire.h"
@@ -40,6 +41,9 @@ constexpr uint64_t kSettle = 700;            // Changes often come in bursts.
 constexpr uint64_t kLongestSettle = 5000;
 constexpr uint64_t kFirstRetry = 2000, kLastRetry = 10 * 60 * 1000;
 constexpr uint64_t kShowEvery = 200;
+constexpr uint64_t kSaveEvery = 64 << 20;    // How much of a file a power cut or a restart can cost.
+constexpr uint64_t kStayAwake = 16 << 20;    // Without a break. Small changes now and then must not keep a PC from sleeping.
+constexpr uint64_t kFileCost = 4096;         // What a file counts for that, however small it is.
 
 // Fires once, unless it is stopped or destroyed before.
 class Timer {
@@ -153,6 +157,8 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
         std::string name;
         uint64_t offset = 0;
         size_t in_flight = 0;
+        uint64_t busy = 0;  // Sent since it last had nothing to do
+        Awake awake;
     };
     struct Shared {
         uint64_t number;
@@ -355,6 +361,7 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
             const auto self = link->folder;
             link->stream = nullptr;
             link->file.close();
+            link->awake.set(false);
             link->open = false;
             std::erase(self->links, link);
             self->count();
@@ -373,6 +380,7 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
         link.ending = true;
         link.file.close();
         link.wanted.clear();
+        link.awake.set(false);
         if (link.stream) hyperdht_stream_destroy(link.stream);
     }
 
@@ -430,8 +438,11 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
             link.name = entry.name;
             link.info = entry.info;
             link.offset = wanted.offset;
+            link.busy += kFileCost;
             pump(link);
         }
+        if (link.wanted.empty() && !link.file && link.in_flight == 0) link.busy = 0;
+        link.awake.set(link.busy >= kStayAwake && !link.ending);
     }
 
     void stop(Link& link, const std::string& name) {
@@ -457,7 +468,7 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
             link->in_flight -= sent->size;
             if (link->ending) return;
             if (link->file) link->folder->pump(*link);
-            if (!link->file) link->folder->serve(*link);
+            link->folder->serve(*link);
         }, sent);
         if (result >= 0) {
             link.in_flight += sent->size;
@@ -477,6 +488,7 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
             if (count <= 0) return stop(link, std::string(link.name));
             if (!answer(link, {chunk.data(), size_t(count) + 1})) return;
             link.offset += uint64_t(count);
+            link.busy += uint64_t(count);
         }
         if (link.offset < link.info.size) return;
         if (link.file.info() != link.info) return stop(link, std::string(link.name));
@@ -523,9 +535,19 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
     std::deque<Asked> asked;
     std::set<std::string> failed;
     File file;                 // The one at the front of `asked`
-    std::set<fs::path> parts;  // Partial files this run wrote. Older ones may have lost data in a power cut.
+    std::map<fs::path, Entry> parts;  // Files that have arrived in part
+    uint64_t saved = 0;               // Of the one at the front: noted as safe on the drive, or about to be
+    bool saving = false;
+    uint64_t busy = 0;  // Received since there was last nothing to copy
+    Awake awake;
 
     fs::path hidden() const { return root / L".beam"; }
+
+    struct Loaded {
+        std::map<fs::path, Entry> parts;
+        Record record;
+        bool exact_times = false;
+    };
 
     void start() override {
         timer = std::make_unique<Timer>(loop, [this] { connect(); });
@@ -533,16 +555,13 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
             std::error_code error;
             fs::create_directories(hidden, error);
             SetFileAttributesW(hidden.c_str(), FILE_ATTRIBUTE_HIDDEN);
-            std::vector<fs::path> old;
-            for (fs::directory_iterator it(hidden, error), end; !error && it != end; it.increment(error))
-                if (it->path().extension() == L".part") old.push_back(it->path());
-            for (const fs::path& path : old) DeleteFileW(path.c_str());
-            return std::pair{Record::load(root), keeps_exact_times(hidden)};
-        }, [self = weak_from_this()](std::pair<Record, bool> loaded) {
+            return Loaded{load_parts(root), Record::load(root), keeps_exact_times(hidden)};
+        }, [self = weak_from_this()](Loaded loaded) {
             const auto copy = self.lock();
             if (!copy || copy->closed) return;
-            if (!loaded.second) return copy->fail("beam cannot keep a copy on this drive. Choose a folder on a normal Windows drive.");
-            copy->record = std::move(loaded.first);
+            if (!loaded.exact_times) return copy->fail("beam cannot keep a copy on this drive. Choose a folder on a normal Windows drive.");
+            copy->parts = std::move(loaded.parts);
+            copy->record = std::move(loaded.record);
             copy->ready = true;
             copy->connect();
         });
@@ -568,6 +587,7 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         timer.reset();
         record.flush();
         file.close();
+        awake.set(false);
         if (link && link->stream) {
             link->ending = true;
             hyperdht_stream_close(link->stream);
@@ -637,6 +657,8 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
     void disconnected() {
         link.reset();
         file.close();
+        busy = 0;
+        awake.set(false);
         record.flush();
         files.clear();
         numbers.clear();
@@ -704,8 +726,7 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
             case Type::Stop:
                 if (!reader.complete() || asked.empty()) return false;
                 file.close();
-                DeleteFileW(asked.front().part.c_str());
-                parts.erase(asked.front().part);
+                drop_part(asked.front().part);
                 give_up();
                 return true;
             default: return false;
@@ -790,10 +811,30 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         for (const std::string& key : fetch)
             if (const auto it = files.find(key); it != files.end()) fetch_size = saturating_add(fetch_size, it->second.entry.info.size);
         count_left();
-        no_room = state.left_size > result.space;
+        no_room = state.left_size - std::min(state.left_size, sort_parts(result.plan.same)) > result.space;
         if (no_room) fetch.clear(), fetch_size = 0;
         if (!dirty.empty()) return plan();
         ask();
+    }
+
+    // Drops partial files that nothing will continue. Returns how much of what is still to come the others have already.
+    uint64_t sort_parts(const std::vector<std::string>& same) {
+        uint64_t present = 0;
+        for (auto it = parts.begin(); it != parts.end();) {
+            const auto& [part, entry] = *it++;  // drop_part takes it out.
+            if (std::ranges::contains(asked, part, &Asked::part)) continue;
+            const std::string key = name_key(entry.name);
+            const auto shared = files.find(key);
+            const bool old = shared == files.end() ? whole : shared->second.entry != entry || std::ranges::contains(same, key);
+            if (old) drop_part(fs::path(part));
+            else if (fetch.contains(key)) present = saturating_add(present, std::min(file_info(part).value_or(FileInfo{}).size, entry.info.size));
+        }
+        return present;
+    }
+
+    void drop_part(const fs::path& part) {
+        delete_part(part);
+        parts.erase(part);
     }
 
     void count_left() {
@@ -809,13 +850,7 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
             if (it == files.end() || !link || !link->stream) continue;
             const Entry& entry = it->second.entry;
             fetch_size -= std::min(fetch_size, entry.info.size);
-            Hash id;
-            crypto_generichash_state hash;
-            crypto_generichash_init(&hash, nullptr, 0, id.size());
-            crypto_generichash_update(&hash, reinterpret_cast<const uint8_t*>(&entry.info), sizeof entry.info);
-            crypto_generichash_update(&hash, reinterpret_cast<const uint8_t*>(entry.name.data()), entry.name.size());
-            crypto_generichash_final(&hash, id.data(), id.size());
-            Asked one{key, entry, hidden() / (to_wide(to_code(id).substr(0, 32)) + L".part"), 0};
+            Asked one{key, entry, part_path(root, entry), 0};
             if (parts.contains(one.part)) one.offset = std::min(file_info(one.part).value_or(FileInfo{}).size, entry.info.size);
             const Writer message = Writer(Type::Get).u64(it->second.number).u64(one.offset);
             asked.push_back(std::move(one));
@@ -828,6 +863,8 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         state.files = files.size();
         count_left();
         state.failed = failed.size();
+        if (asked.empty()) busy = 0;
+        awake.set(busy >= kStayAwake);
         if (state.left > 0 || planning) {
             const bool first = state.status != Status::Copying;
             state.status = Status::Copying;
@@ -847,13 +884,28 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         Asked& one = asked.front();
         std::error_code error;
         fs::create_directories(hidden(), error);
-        file = File::open_write(one.part);
+        file = File::open_write(one.part, true);  // save() has it open too.
         if (!file || !file.truncate(one.offset)) {
             file.close();
             return false;
         }
-        parts.insert(one.part);
+        parts[one.part] = one.entry;
+        saved = one.offset;
         return true;
+    }
+
+    void save(const Asked& one) {
+        saved = one.offset;
+        saving = true;
+        in_background(loop, [part = one.part, entry = one.entry, size = one.offset] {
+            save_part(part, entry, size);
+            return part;
+        }, [weak = weak_from_this()](const fs::path& part) {
+            const auto self = weak.lock();
+            if (!self) return;
+            self->saving = false;
+            if (!self->parts.contains(part)) delete_part_note(part);  // It was finished meanwhile.
+        });
     }
 
     bool on_data(std::span<const uint8_t> bytes) {
@@ -863,6 +915,9 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         // At the offset before these bytes. When it fails, the rest still arrives.
         if (!broken && (!open_front() || !file.write(bytes.data(), bytes.size()))) broken = true;
         one.offset += bytes.size();
+        if (file && !broken && !saving && one.offset - saved >= kSaveEvery) save(one);
+        busy += bytes.size();
+        if (busy >= kStayAwake) awake.set(true);
         state.left_size -= std::min<uint64_t>(state.left_size, bytes.size());
         show(true);
         return true;
@@ -883,11 +938,13 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         // A copy of an older version may have arrived while the list changed: it is fetched again then.
         stored = stored && put_in_place(one.part, root, one.entry, record.find(one.key));
         if (!stored) {
-            if (broken) DeleteFileW(one.part.c_str()), parts.erase(one.part);
+            if (broken) drop_part(one.part);
             give_up();
             return true;
         }
         parts.erase(one.part);
+        if (one.entry.info.size >= kSaveEvery) delete_part_note(one.part);
+        busy += kFileCost;
         failed.erase(one.key);
         record.set(one.key, one.entry);
         asked.pop_front();

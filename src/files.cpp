@@ -89,6 +89,9 @@ bool is_safe_part(std::wstring_view part) {
     return !is_device_name(part);
 }
 
+// The standard library counts from 1601 in 100 ns too.
+uint64_t filetime(fs::file_time_type time) { return uint64_t(time.time_since_epoch().count()); }
+
 }  // namespace
 
 std::optional<fs::path> safe_relative_path(std::string_view utf8) {
@@ -121,7 +124,7 @@ std::vector<SourceFile> collect(const std::vector<fs::path>& items, std::vector<
         } else if (name.empty()) {
             errors.push_back(to_utf8(item.native()) + ": a whole drive cannot be sent");
         } else if (fs::is_regular_file(status)) {
-            files.push_back({root, name, fs::file_size(root, error)});
+            files.push_back({root, name, fs::file_size(root, error), filetime(fs::last_write_time(root, error))});
         } else if (fs::is_directory(status)) {
             const fs::path base = root.has_filename() ? root : root.parent_path();
             fs::recursive_directory_iterator it(base, error), end;
@@ -135,7 +138,7 @@ std::vector<SourceFile> collect(const std::vector<fs::path>& items, std::vector<
                 } else if (it->is_regular_file(entry_error)) {
                     std::string relative = name + "/" + to_utf8(it->path().native().substr(base.native().size() + 1));
                     std::ranges::replace(relative, '\\', '/');
-                    files.push_back({it->path(), std::move(relative), it->file_size(entry_error)});
+                    files.push_back({it->path(), std::move(relative), it->file_size(entry_error), filetime(it->last_write_time(entry_error))});
                 }
                 it.increment(error);
             }
@@ -173,10 +176,11 @@ File File::open_read(const fs::path& path) {
     return file;
 }
 
-File File::open_write(const fs::path& path) {
+File File::open_write(const fs::path& path, bool shared) {
     File file;
-    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
-                                      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                      FILE_SHARE_READ | (shared ? FILE_SHARE_WRITE | FILE_SHARE_DELETE : 0), nullptr, OPEN_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle != INVALID_HANDLE_VALUE) file.handle_ = handle;
     return file;
 }
@@ -211,19 +215,20 @@ bool File::set_modified(uint64_t filetime) {
     return SetFileTime(handle_, nullptr, nullptr, &time);
 }
 
+bool File::flush() { return FlushFileBuffers(handle_); }
+
 void File::close() {
     if (handle_) CloseHandle(std::exchange(handle_, nullptr));
 }
 
-std::optional<Hash> hash_prefix(const fs::path& path, uint64_t size) {
-    File file = File::open_read(path);
+std::optional<Hash> hash_prefix(File file, uint64_t size, std::stop_token stop) {
     if (!file) return std::nullopt;
     crypto_generichash_state state;
     crypto_generichash_init(&state, nullptr, 0, sizeof(Hash));
     std::vector<uint8_t> buffer(1 << 20);
     while (size > 0) {
         const long long count = file.read(buffer.data(), size_t(std::min<uint64_t>(size, buffer.size())));
-        if (count <= 0) return std::nullopt;
+        if (count <= 0 || stop.stop_requested()) return std::nullopt;
         crypto_generichash_update(&state, buffer.data(), size_t(count));
         size -= uint64_t(count);
     }
@@ -232,11 +237,16 @@ std::optional<Hash> hash_prefix(const fs::path& path, uint64_t size) {
     return hash;
 }
 
+fs::path copy_name(const fs::path& path, int number) {
+    if (number < 2) return path;
+    return path.parent_path() / (path.stem().native() + L" (" + std::to_wstring(number) + L")" + path.extension().native());
+}
+
 fs::path move_into_place(const fs::path& from, const fs::path& to) {
     std::error_code error;
     fs::create_directories(to.parent_path(), error);
-    fs::path target = to;
-    for (int copy = 2; copy < 10000; ++copy) {
+    for (int copy = 1; copy < 10000; ++copy) {
+        const fs::path target = copy_name(to, copy);
         if (MoveFileExW(from.c_str(), target.c_str(), 0)) return target;
         const DWORD code = GetLastError();
         // Moving onto an existing folder reports access denied.
@@ -245,7 +255,6 @@ fs::path move_into_place(const fs::path& from, const fs::path& to) {
             SetLastError(code);
             return {};
         }
-        target = to.parent_path() / (to.stem().native() + L" (" + std::to_wstring(copy) + L")" + to.extension().native());
     }
     return {};
 }
@@ -268,7 +277,7 @@ bool write_all(const std::filesystem::path& path, std::string_view text) {
     temporary += L".new";
     {
         File file = File::open_write(temporary);
-        if (!file || !file.truncate(0) || !file.write(text.data(), text.size())) return false;
+        if (!file || !file.truncate(0) || !file.write(text.data(), text.size()) || !file.flush()) return false;
     }
     return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }

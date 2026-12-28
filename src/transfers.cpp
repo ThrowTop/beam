@@ -8,6 +8,7 @@ namespace {
 
 constexpr uint64_t kShowEvery = 100;  // Milliseconds between progress updates
 constexpr uint64_t kMeasureEvery = 500;
+constexpr uint64_t kWorthShowing = 64 << 20;  // Takes a moment to read
 constexpr char kMore[] = " and more";
 
 std::string file_count(uint64_t count) { return count == 1 ? "1 file" : std::to_string(count) + " files"; }
@@ -49,6 +50,14 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
             row.status = Status::Active;
             row.detail = "Connected";
             break;
+        case Kind::FileChecking:
+            row.status = Status::Active;
+            // One large file is always shown; of many small ones, some.
+            if (event.done < kWorthShowing && now - transfer.shown_at < kShowEvery) return std::nullopt;
+            if (event.verify && event.total_size > 0) row.fraction = std::min(1.0, double(transfer.finished_size) / double(event.total_size));
+            row.detail = event.verify ? "Comparing " + event.file + ", " + size_text(double(event.done))
+                                      : "Checking the " + size_text(double(event.done)) + " that arrived before";
+            break;
         case Kind::FileStarted:
         case Kind::FileProgress: {
             const uint64_t done = transfer.finished_size + event.done;
@@ -78,6 +87,7 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
         case Kind::FileFailed:
             ++transfer.failed;
             transfer.last_failure = event.text;
+            transfer.last_failed = event.file;
             return std::nullopt;
         case Kind::SendFailed:
             row.status = Status::Failed;
@@ -89,7 +99,9 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
             row.status = transfer.failed ? Status::Failed : Status::Done;
             row.fraction = 1;
             row.detail = file_count(transfer.files) + ", " + size_text(double(transfer.finished_size));
-            if (transfer.failed) row.detail = file_count(transfer.failed) + " failed: " + transfer.last_failure;
+            if (event.verify) row.detail = "The same on both PCs: " + row.detail;
+            if (transfer.failed && event.verify) row.detail = file_count(transfer.failed) + " not the same, " + transfer.last_failed + ": " + transfer.last_failure;
+            else if (transfer.failed) row.detail = file_count(transfer.failed) + " failed: " + transfer.last_failure;
             ended = true;
             break;
     }
