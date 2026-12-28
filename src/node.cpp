@@ -13,6 +13,7 @@
 #include "background.h"
 #include "clips.h"
 #include "folders.h"
+#include "invite.h"
 #include "tunnel.h"
 #include "wire.h"
 
@@ -114,6 +115,8 @@ struct Node::Impl {
     std::vector<std::shared_ptr<Job>> jobs;
     std::unique_ptr<Folders> folders;
     std::unique_ptr<Clips> clips;
+    std::unique_ptr<Invites> invites;
+    Key own_key{};
     bool stopping = false;
 
     std::mutex mutex;  // Guards everything below.
@@ -123,6 +126,7 @@ struct Node::Impl {
     std::vector<Key> to_sync;
     std::optional<std::vector<Key>> new_clip_peers;
     std::shared_ptr<const Clip> new_clip;  // The last one counts.
+    std::vector<std::function<void(Impl&)>> invite_calls;  // In order
     uint64_t last_id = 0;
     bool stop_requested = false;
 
@@ -169,6 +173,11 @@ struct Node::Impl {
         folders = std::make_unique<Folders>(&loop, dht, options.on_folder ? options.on_folder : [](const FolderState&) {}, options.recycle);
         clips = std::make_unique<Clips>(&loop, dht, options.on_clip ? options.on_clip : [](const Key&, Clip) {},
                                         options.on_clip_state ? options.on_clip_state : [](const Key&, ClipState) {});
+        hyperdht_keypair_t own;
+        hyperdht_default_keypair(dht, &own);
+        std::memcpy(own_key.data(), own.public_key, own_key.size());
+        hyperdht_keypair_zero(&own);
+        invites = std::make_unique<Invites>(dht, options.on_invite ? options.on_invite : [](InviteEvent) {});
         hyperdht_on_network_change(dht, [](void* self) {
             if (const auto& folders = static_cast<Impl*>(self)->folders) folders->network_changed();
             if (const auto& clips = static_cast<Impl*>(self)->clips) clips->network_changed();
@@ -215,6 +224,7 @@ struct Node::Impl {
         for (const auto& job : jobs) stop_retry(*job);
         folders.reset();
         clips.reset();
+        invites.reset();
         if (dht) hyperdht_destroy(dht, nullptr, nullptr);
         uv_close(reinterpret_cast<uv_handle_t*>(&wake), nullptr);
         const uint64_t deadline = uv_hrtime() + 3'000'000'000;
@@ -237,6 +247,7 @@ struct Node::Impl {
         std::vector<Key> syncs;
         std::optional<std::vector<Key>> clip_peers;
         std::shared_ptr<const Clip> clip;
+        std::vector<std::function<void(Impl&)>> calls;
         {
             std::lock_guard lock(mutex);
             added.swap(new_jobs);
@@ -245,6 +256,7 @@ struct Node::Impl {
             syncs.swap(to_sync);
             clip_peers.swap(new_clip_peers);
             clip.swap(new_clip);
+            calls.swap(invite_calls);
             stopping = stop_requested;
         }
         if (stopping) return;
@@ -257,6 +269,7 @@ struct Node::Impl {
         for (const Key& id : syncs) folders->sync(id);
         if (clip_peers) clips->set(*clip_peers);
         if (clip) clips->send(std::move(clip));
+        for (const auto& call : calls) call(*this);
     }
 
     // Connections
@@ -759,6 +772,26 @@ void Node::send_clip(Clip clip) {
         impl_->new_clip = std::make_shared<const Clip>(std::move(clip));
     }
     uv_async_send(&impl_->wake);
+}
+
+void Node::on_invites(std::function<void(Impl&)> call) {
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->invite_calls.push_back(std::move(call));
+    }
+    uv_async_send(&impl_->wake);
+}
+
+void Node::host_invite(std::optional<Invite> invite, std::string name) {
+    on_invites([invite, name = std::move(name)](Impl& impl) { impl.invites->host(invite, {impl.own_key, name}); });
+}
+
+void Node::answer_invite(bool yes) {
+    on_invites([yes](Impl& impl) { impl.invites->answer(yes); });
+}
+
+void Node::join_invite(std::optional<Invite> invite, std::string name) {
+    on_invites([invite, name = std::move(name)](Impl& impl) { impl.invites->join(invite, {impl.own_key, name}); });
 }
 
 void Node::stop() {

@@ -38,7 +38,7 @@ function Start-FolderTests([string]$Build) {
 }
 
 function Start-NetworkTests([string]$Build) {
-    foreach ($name in 'tunnel', 'clipboard') {
+    foreach ($name in 'tunnel', 'clipboard', 'invite') {
         Start-ThreadJob {
             $lines = & "$using:Build/beam-$using:name-test.exe"
             if ($LASTEXITCODE -ne 0) { $lines; throw "beam-$using:name-test failed." }
@@ -70,7 +70,7 @@ try {
     if ($Task -eq 'fuzz') {
         $build = Join-Path $PSScriptRoot 'build/checked'
         if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'checked') }
-        Invoke-Checked cmake @('--build', '--preset', 'checked', '--target', 'beam-tests', 'beam-folder-test', 'beam-tunnel-test', 'beam-clipboard-test', 'beam-fuzz')
+        Invoke-Checked cmake @('--build', '--preset', 'checked', '--target', 'beam-tests', 'beam-folder-test', 'beam-tunnel-test', 'beam-clipboard-test', 'beam-invite-test', 'beam-fuzz')
         Copy-Item (Join-Path (& clang -print-resource-dir) 'lib/windows/clang_rt.asan_dynamic-x86_64.dll') $build
         New-Item -ItemType Directory -Force "$build/corpus" | Out-Null  # Kept: every run starts from what the last ones found.
         $folders = Start-FolderTests $build
@@ -81,7 +81,7 @@ try {
         return
     }
     if (-not (Test-Path "$build/.work/build.ninja")) { Invoke-Checked cmake @('--preset', 'release') }
-    $targets = if ($Task -eq 'test') { 'beam', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test', 'beam-tunnel-test', 'beam-clipboard-test' } else { 'beam' }
+    $targets = if ($Task -eq 'test') { 'beam', 'beam-tests', 'beam-discovery-test', 'beam-folder-test', 'beam-menu-test', 'beam-tunnel-test', 'beam-clipboard-test', 'beam-invite-test' } else { 'beam' }
     Invoke-Checked cmake (@('--build', '--preset', 'release', '--target') + $targets)
     if ($Task -eq 'test') {
         # They do not depend on each other, so they run together.

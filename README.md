@@ -48,7 +48,7 @@ Connection lost in the middle of 80 GB? It continues from there. PC off? beam ke
 <td valign="top">
 
 ### Only your PCs
-You pair two PCs once, by comparing a number on both screens. Nobody else can send you anything.
+You pair two PCs once, by comparing a number on both screens or with a code that works a single time. Nobody else can send you anything.
 
 </td>
 </tr>
@@ -179,7 +179,7 @@ Then `ssh laptop`, `scp` and `sftp` work as usual, as long as beam runs on the o
 1. Download `beam.exe` from the [latest release](../../releases/latest) and put it where it can stay.
 2. Start it on both PCs. No administrator rights needed.
 3. Press **+** on one PC, pick the other, and check that both show the same number. Is the other PC on
-   another network? Choose **Use a Code** and enter each PC's code on the other one.
+   another network? Choose **Use a code**, type the code one PC shows on the other one, and press **Allow** on the first.
 
 Files arrive in `Downloads\beam` until you choose another folder.
 

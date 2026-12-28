@@ -1,11 +1,11 @@
 # Handoff
 
 Where beam stands and what comes next. Read it when a session starts and rewrite it before the session
-ends: the present only, no history. Updated 2026-12-27.
+ends: the present only, no history. Updated 2026-12-28.
 
 ## Where it stands
 
-- **Between the owner's PCs:** pairing (nearby with a compared number, or by code), sending files and
+- **Between the owner's PCs:** pairing (nearby with a compared number, or with a code that works once), sending files and
   folders, resuming, progress, tray icon, right-click menu. In daily use on the PC and the laptop.
 - **Links for anyone:** built in the window and as `beam link`. The page is live. It links
   to the Windows app and says that beam is P2P and shows IP addresses, which the owner accepts. All six checks of `tests/link_test.mjs` passed against the new page.
@@ -51,12 +51,18 @@ ends: the present only, no history. Updated 2026-12-27.
 - The phone in `screenshots/link.webp` is rendered: its status bar and Safari are from a real iPhone, the page from Chromium.
 - Speed is about 3 MB/s to the laptop, the same as its downloads. The owner is fine with it.
 
+- **Pairing with a code** is new and not released: one PC shows 12 letters and digits, the other one's owner types them, the
+  first one asks "Allow?". The number for nearby PCs has 16 digits now instead of 12, because an impostor could search for a
+  match in some 55 hours. So nearby pairing needs the same version on both PCs: an older beam shows another number, and
+  has no window for the new codes. PCs that are paired already are not affected.
+
 ## Not tested
 
+- Pairing with a code between two PCs on different networks: tried on one PC only.
 - The shared clipboard with the real clipboards of two PCs, after sleep, and its idle use after 25 minutes.
 - beam between two PCs on different networks after pairing. Two mobile networks, where it may well fail.
 - A finished download in Safari: whether the files reach the Files app. Links in Firefox.
-- In the app: the file and folder dialogs, "Received files" and "Show", pairing by code, the start at sign-in
+- In the app: the file and folder dialogs, "Received files" and "Show", the start at sign-in
   switch, a notification on screen and a click on it, the menu clicked by hand in the real Filey and Explorer (its test asks Windows for the same menu).
 - The window has no screen reader support. Keyboard use works.
 

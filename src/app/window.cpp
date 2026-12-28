@@ -164,8 +164,8 @@ void Window::go(Page page) {
     };
     if (page == Page::Code) {
         code_ = edit(0, "", 200);
-        name_ = edit(kNameField, "", 63);
         SetFocus(code_);
+        model_.show_code(true);
     } else if (page == Page::Join) {
         code_ = edit(0, "", 400);
         SetFocus(code_);
@@ -178,6 +178,10 @@ void Window::go(Page page) {
 
 void Window::leave_page() {
     if (page_ == Page::Settings && name_) model_.set_name(text_of(name_));
+    if (page_ == Page::Code) {
+        model_.show_code(false);
+        model_.stop_joining();
+    }
     if (code_ || name_) SetFocus(window_);
     if (code_) DestroyWindow(std::exchange(code_, nullptr));
     if (name_) DestroyWindow(std::exchange(name_, nullptr));
@@ -341,8 +345,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         case WM_CLOSE: DestroyWindow(window_); return 0;
         case WM_DESTROY: {
-            leave_page();
             model_.cancel_pairing();
+            leave_page();
             WINDOWPLACEMENT place{};
             place.length = sizeof place;
             if (GetWindowPlacement(window_, &place)) {
@@ -379,7 +383,7 @@ bool Window::take(const MSG& message) {
             else close();
             return true;
         case VK_RETURN:
-            if (page_ == Page::Code && message.hwnd != window_) add_by_code();
+            if (page_ == Page::Code && message.hwnd != window_) model_.join(text_of(code_));
             else if (page_ == Page::Join && message.hwnd != window_) join();
             else if (message.hwnd != window_) SetFocus(window_);
             else activate(focus_);
@@ -865,6 +869,16 @@ void Window::compare_page() {
     const Pairing& pairing = *model_.pairing;
     const std::string& name = pairing.peer.name;
     heading(pairing.incoming ? name + " wants to pair" : "Add " + name, false);
+    if (pairing.by_code) {
+        paragraph("It used the code of this PC. Once you allow it, the two can send each other files.", fonts_.body, kPaper, 20);
+        const float x = button(right_, y_, "allow", "Allow", [this] {
+            model_.confirm_pairing();
+            go(Page::Main);
+        }, Look::Primary);
+        button(x - s(8), y_, "not", "Don't allow", [this] { model_.cancel_pairing(); });
+        y_ += s(32 + kGap);
+        return;
+    }
     paragraph(pairing.incoming ? "Does " + name + " show the same number?" : "Look at " + name + ". Does it show the same number?", fonts_.body, kPaper);
     canvas_->text({left_, y_, right_ - left_, s(60)}, to_wide(pairing.number), fonts_.number, kPaper, DT_CENTER);
     y_ += s(60 + kGap);
@@ -917,29 +931,29 @@ void Window::field(HWND edit, Rect rect) {
 
 void Window::code_page() {
     heading("Add a PC with a code", true);
-    paragraph("Do this on both PCs, each with the other one's code.", fonts_.body, kMuted, 16);
+    paragraph("Type one PC's code on the other one. It does not matter which.", fonts_.body, kMuted, 16);
     paragraph("This PC's code", fonts_.strong, kPaper, 4);
-    const float x = button(right_, y_, "copy", copied_ == "code" ? "Copied" : "Copy", [this] {
-        model_.copy(model_.code());
-        copied_ = "code";
-    });
-    canvas_->text({left_, y_, x - left_ - s(12), s(32)}, to_wide(model_.code()), fonts_.caption, kMuted);
-    y_ += s(32 + 16);
-    paragraph("The other PC's code", fonts_.strong, kPaper, 6);
+    const bool ready = !model_.code.empty();
+    const float x = button(right_, y_ + s(8), "copy", copied_ == model_.code && ready ? "Copied" : "Copy", [this] {
+        model_.copy(model_.code);
+        copied_ = model_.code;
+    }, Look::Plain, ready);
+    canvas_->text({left_, y_, x - left_ - s(12), s(50)}, ready ? to_wide(model_.code) : L"Getting a code…", ready ? fonts_.number : fonts_.body,
+                  ready ? kPaper : kMuted);
+    y_ += s(50 + 6);
+    paragraph("It works once, and only while this page is open. This PC then asks you.", fonts_.caption, kMuted, 22);
+    paragraph("Or the other PC's code", fonts_.strong, kPaper, 6);
     field(code_, {left_, y_, right_ - left_, s(34)});
     y_ += s(34 + 14);
-    paragraph("A name for it, such as laptop", fonts_.strong, kPaper, 6);
-    field(name_, {left_, y_, right_ - left_, s(34)});
-    y_ += s(34 + 14);
-    if (!field_problem_.empty()) paragraph(field_problem_, fonts_.body, kSignal);
-    button(right_, y_, "pair", "Add", [this] { add_by_code(); }, Look::Primary, GetWindowTextLengthW(code_) > 0 && GetWindowTextLengthW(name_) > 0);
+    if (!model_.join_problem.empty()) paragraph(model_.join_problem, fonts_.body, kSignal);
+    const bool joining = !model_.join_status.empty();
+    if (joining) {
+        const float left = button(right_, y_, "stop", "Cancel", [this] { model_.stop_joining(); });
+        canvas_->text({left_, y_, left - left_ - s(12), s(34)}, to_wide(model_.join_status), fonts_.body, kPaper);
+    } else {
+        button(right_, y_, "pair", "Add", [this] { model_.join(text_of(code_)); }, Look::Primary, GetWindowTextLengthW(code_) > 0);
+    }
     y_ += s(32 + kGap);
-}
-
-void Window::add_by_code() {
-    field_problem_ = model_.pair(text_of(code_), text_of(name_));
-    if (field_problem_.empty()) go(Page::Main);
-    else refresh();
 }
 
 // Settings

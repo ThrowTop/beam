@@ -53,13 +53,13 @@ std::string pair_number(const Key& a, const Key& b) {
     static constexpr unsigned char salt[crypto_pwhash_SALTBYTES + 1] = "beam pair number";
     std::array<uint8_t, crypto_pwhash_BYTES_MIN> hash;
     if (crypto_pwhash(hash.data(), hash.size(), reinterpret_cast<const char*>(keys.data()), keys.size(),
-                      salt, crypto_pwhash_OPSLIMIT_INTERACTIVE, crypto_pwhash_MEMLIMIT_INTERACTIVE, crypto_pwhash_ALG_ARGON2ID13) != 0)
+                      salt, crypto_pwhash_OPSLIMIT_MODERATE, crypto_pwhash_MEMLIMIT_MODERATE, crypto_pwhash_ALG_ARGON2ID13) != 0)
         return {};
     uint64_t value;
     std::memcpy(&value, hash.data(), sizeof value);
     std::string digits;
-    for (int i = 0; i < 12; ++i, value /= 10) {
-        if (i == 4 || i == 8) digits += ' ';
+    for (int i = 0; i < 16; ++i, value /= 10) {
+        if (i > 0 && i % 4 == 0) digits += ' ';
         digits += char('0' + value % 10);
     }
     return digits;

@@ -179,6 +179,7 @@ int beam::app_main(const std::vector<std::string>& arguments) {
         window.refresh();
     };
     model.on_ask = [&] { window.show(); };
+    model.on_joined = [&] { window.go(Page::Main); };
     model.on_notify = [&](const std::string& title, const std::string& text, std::function<void()> on_click) {
         tray->notify(title, text, std::move(on_click));
     };
@@ -186,7 +187,10 @@ int beam::app_main(const std::vector<std::string>& arguments) {
     tray = std::make_unique<Tray>([&] { window.show_or_minimize(); }, [&]() -> std::vector<MenuItem> {
         return {{L"Open beam", [&] { window.show(); }},
                 {L"Received files", [&] { shell::open_folder(model.folder()); }},
-                {L"Copy this PC's code", [&] { model.copy(model.code()); }},
+                {L"Add a PC with a code…", [&] {
+                     window.show();
+                     window.go(Page::Code);
+                 }},
                 {},
                 {L"Settings…", [&] {
                      window.show();

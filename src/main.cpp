@@ -33,7 +33,7 @@ namespace {
 constexpr const char* kUsage = R"(beam: send files straight to your other PCs, on any network.
 
   beam                          the window
-  beam code                     this PC's code
+  beam code                     this PC's code for "beam pair"; the window has shorter ones
   beam nearby                   PCs running beam on this network, with their codes
   beam pair <code> <name>       allow a PC and give it a name (do this on both PCs)
   beam unpair <name>

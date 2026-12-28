@@ -19,8 +19,9 @@ std::string pc_name();
 // Whether other PCs show this name: it also becomes a file name in their Send to menu.
 bool usable_name(const std::string& name);
 
-// Twelve digits both PCs show while pairing, the same on each. An impostor between them has other
-// keys, so other digits. Slow on purpose (about 0.1 s), so keys that match cannot be searched for.
+// Sixteen digits both PCs show while pairing, the same on each. An impostor between them has other
+// keys, so other digits. It may choose one key for each side, so some 10^8 tries for each would find two that match: slow
+// on purpose, which makes that about a year of processor time. Invites (invite.h) have no such limit.
 // Empty when there is no memory for it.
 std::string pair_number(const Key& a, const Key& b);
 

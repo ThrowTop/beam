@@ -10,6 +10,7 @@
 #include "config.h"
 #include "files.h"
 #include "folders.h"
+#include "invite.h"
 
 namespace beam {
 
@@ -54,6 +55,7 @@ struct NodeOptions {
     std::function<void(const FolderState&)> on_folder;
     Clips::OnClip on_clip;             // Copied on another PC
     Clips::OnState on_clip_state;
+    Invites::OnEvent on_invite;
     // Moves files to the Recycle Bin and waits for it. Called on worker threads.
     std::function<bool(const std::vector<std::filesystem::path>&)> recycle;
 };
@@ -72,11 +74,16 @@ public:
     void sync_folder(const Key& id);                    // Compare everything again now
     void set_clip_peers(std::vector<Key> peers);  // They and this PC share a clipboard, if they want it too.
     void send_clip(Clip clip);                    // To all of them that can be reached now
+    // Pairing with a code, as in invite.h. `name`: this PC's.
+    void host_invite(std::optional<Invite> invite, std::string name);
+    void answer_invite(bool yes);
+    void join_invite(std::optional<Invite> invite, std::string name);
     void stop();
 
     struct Impl;
 
 private:
+    void on_invites(std::function<void(Impl&)> call);
     explicit Node(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };

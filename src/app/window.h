@@ -96,7 +96,6 @@ private:
     void menu_at(Rect rect, std::vector<struct MenuItem> items);
 
     void leave_page();
-    void add_by_code();
     void join();
     std::string text_of(HWND edit) const;
 

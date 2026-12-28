@@ -19,12 +19,14 @@
 
 namespace beam {
 
-// Two PCs being paired over the local network. Both show the number; each owner's click pairs one side.
+// Two PCs being paired. On the local network both show the number, and each owner's click pairs one side. A PC that used
+// this one's code has no number, and the click pairs both.
 struct Pairing {
     Peer peer;
     std::string number;
     bool incoming = false;  // The other PC asked.
     bool allowed = false;   // The other PC already accepts this one.
+    bool by_code = false;
     bool operator==(const Pairing&) const = default;
 };
 
@@ -61,6 +63,7 @@ class Model {
 public:
     std::function<void()> on_change;  // Something below changed.
     std::function<void()> on_ask;     // The owner has to look: `pairing` has a question.
+    std::function<void()> on_joined;  // The other PC said yes to its code.
     std::function<void(const std::string& title, const std::string& text, std::function<void()> on_click)> on_notify;
     std::function<bool()> watching;   // Whether the owner looks at the window.
 
@@ -73,6 +76,9 @@ public:
     std::string problem;
     std::vector<Peer> nearby;  // On this network and not paired
     std::optional<Pairing> pairing;
+    std::string code;          // For another PC to type. Empty until it works.
+    std::string join_status;   // While this PC uses another one's code
+    std::string join_problem;  // Why that failed
     Preferences preferences;
     std::string new_version;    // It is in beam's folder and runs from the next start
     std::string update_status;  // Of the last look for an update
@@ -82,12 +88,12 @@ public:
     bool start(Config config, bool test, std::string& error);
     void stop();
 
-    std::string code() const { return to_code(config_->public_key()); }
     std::string folder() const { return to_utf8(config_->folder().native()); }
     std::string peer_name(const Key& key) const;
 
-    // Returns what is wrong, or an empty string.
-    std::string pair(const std::string& code, const std::string& name);
+    void show_code(bool on);  // A new one each time
+    void join(const std::string& code);
+    void stop_joining();
     void unpair(const std::string& name);
     void start_pairing(const Peer& peer);
     void confirm_pairing();
@@ -146,6 +152,8 @@ private:
     void asked_by(const Key& key);
     void allowed_by(const Key& key);
     void stop_asking(const Key& key);
+    void add_peer(const Peer& peer);
+    void invited(const InviteEvent& event);
 
     std::unique_ptr<Config> config_;
     std::unique_ptr<Node> node_;
@@ -166,6 +174,8 @@ private:
     std::map<Key, FolderState> folder_states_;
     uint64_t last_link_ = 0;
     std::vector<uint64_t> cancelled_;
+    std::string next_code_;  // Shown once other PCs can use it
+    std::optional<Invite> hosting_, joining_;
     bool test_ = false;
     bool at_sign_in_ = false;
     bool registered_ = false;

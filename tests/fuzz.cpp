@@ -4,6 +4,8 @@
 #include "../src/folders.cpp"
 #include "../src/clip_image.h"
 #include "../src/clips.h"
+#include "../src/discovery.h"
+#include "../src/invite.h"
 
 using namespace beam;
 
@@ -73,7 +75,7 @@ extern "C" int LLVMFuzzerInitialize(int*, char***) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 1) return 0;
     const std::span<const uint8_t> input(data + 1, size - 1);
-    switch (data[0] % 5) {
+    switch (data[0] == 255 ? 5 : data[0] % 5) {  // What earlier runs found keeps its meaning.
         case 0: {
             // Past the greeting, which chance would rarely find.
             std::vector<uint8_t> all = {2, 1, 1};
@@ -82,6 +84,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             break;
         }
         case 1: to_owner(input); break;
+        case 5: {
+            Reader reader(input);
+            if (const auto peer = read_invited(reader); peer && !usable_name(peer->name)) std::abort();
+            break;
+        }
         case 3: to_clipboard(input); break;
         case 4:
             if (const auto image = clean_image(input); !image.empty() && clean_image(image) != image) std::abort();

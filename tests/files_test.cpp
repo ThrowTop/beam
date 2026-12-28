@@ -37,7 +37,7 @@ int main() {
     check(!beam::from_code("12"), "short code");
     check(!beam::from_code(std::string(63, 'a') + "g"), "bad digit");
     const beam::Key other{1};
-    check(beam::pair_number(key, other).size() == 14, "pair number");
+    check(beam::pair_number(key, other).size() == 19, "pair number");
     check(beam::pair_number(key, other) == beam::pair_number(other, key), "pair number is the same on both PCs");
     check(beam::pair_number(key, other) != beam::pair_number(key, {}), "pair number depends on the keys");
 

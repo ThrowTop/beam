@@ -19,7 +19,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   minutes and strangers' lookups wake it 70 times a second. Measure idle use after 25 minutes too.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `folders` (shared folders: watching,
   serving and copying), `folder_files` (their names, lists and moves on disk), `wire` (reading and writing messages),
-  `tunnel` (carries `ssh` to a paired PC), `clips` (the shared clipboard's connections), `clip_image` (its pictures),
+  `tunnel` (carries `ssh` to a paired PC), `invite` (pairing with a code), `clips` (the shared clipboard's connections), `clip_image` (its pictures),
   `background` (work on a thread that ends right after), `files` (disk and names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
   transfer), `report` (the lines of `--json`), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
   (links for browsers, over WebRTC), `update` (new releases from GitHub), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
@@ -57,7 +57,10 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   clean that up when the process ends, so `discovery` uses a fresh instance suffix each time and deregisters
   the instance Windows returns. Its test checks all three.
 - Nothing discovery finds is trusted: a PC is paired only after its owner compared the number, on
-  each side separately. Only a PC in the discovery list can make the pairing question appear.
+  each side separately. Only a PC in the discovery list, or one that used this PC's code, can make the pairing question appear.
+- Pairing with a code (owner): only one PC's owner types the other's code, and the other one gets a question. A code works
+  once and only while its page is open; without it nobody gets a connection. `beam code` and `beam pair` still use the long
+  code, on both PCs, for PCs without a window.
 - The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes. Shared folders have their own at the
   top of `src/folders.cpp`, with a version of their own.
 - Shared folders (owner): one PC owns a folder, everybody else has a read-only copy; no scanning, very simple. A reader can

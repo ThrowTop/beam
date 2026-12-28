@@ -87,6 +87,9 @@ bool Model::start(Config config, bool test, std::string& error) {
             changed();
         });
     };
+    options.on_invite = [this](InviteEvent event) {
+        shell::post([this, event = std::move(event)] { invited(event); });
+    };
     options.recycle = [home = config_->home()](const std::vector<std::filesystem::path>& paths) {
         static std::atomic<int> last = 0;
         return shell::recycle_elsewhere(paths, home / (L"recycle-" + std::to_wstring(++last) + L".txt"));
@@ -142,20 +145,60 @@ std::string Model::peer_name(const Key& key) const {
     return peer ? peer->name : "Removed PC";
 }
 
-std::string Model::pair(const std::string& code, const std::string& name) {
-    const std::optional<Key> key = from_code(trimmed(code));
-    const std::string label = trimmed(name);
-    if (!key) return "That is not a beam code. It has 64 characters, 0-9 and a-f.";
-    if (*key == config_->public_key()) return "That is this PC's own code. Use the code from the other PC.";
-    if (label.empty()) return "Give the PC a name.";
-    // The same rule as for the names PCs announce.
-    const auto file = safe_relative_path(label);
-    if (!file || file->has_parent_path()) return "The name cannot contain \\ / : * ? \" < > |";
-    config_->reload();
-    config_->pair({*key, label});
-    if (!config_->save()) return "The settings could not be saved.";
-    peers_changed();
-    return {};
+void Model::show_code(bool on) {
+    code.clear();
+    hosting_.reset();
+    if (on) {
+        next_code_ = new_invite_code();
+        hosting_ = open_invite_code(next_code_);
+    }
+    if (node_) node_->host_invite(hosting_, config_->name());
+    changed();
+}
+
+void Model::join(const std::string& text) {
+    stop_joining();
+    joining_ = open_invite_code(text);
+    if (!joining_) join_problem = "That is not a code. It has 12 letters and digits, such as K7QM-2XRP-9DTW.";
+    else if (joining_ == hosting_) join_problem = "That is this PC's own code. Type it on the other PC, or its code here.", joining_.reset();
+    if (joining_) {
+        join_status = "Looking for the other PC…";
+        node_->join_invite(joining_, config_->name());
+    }
+    changed();
+}
+
+void Model::stop_joining() {
+    join_status.clear();
+    join_problem.clear();
+    if (std::exchange(joining_, std::nullopt) && node_) node_->join_invite(std::nullopt, {});
+}
+
+void Model::invited(const InviteEvent& event) {
+    using Kind = InviteEvent::Kind;
+    const bool ours = event.kind == Kind::Ready || event.kind == Kind::Asked || event.kind == Kind::Gone;
+    if (event.invite == hosting_ && (ours || event.kind == Kind::Failed)) {
+        if (event.kind == Kind::Ready) code = next_code_;
+        else if (event.kind == Kind::Asked) {
+            code.clear();
+            pairing = Pairing{.peer = event.peer, .number = {}, .incoming = true, .by_code = true};
+            on_ask();
+        } else if (event.kind == Kind::Gone) {
+            if (pairing && pairing->by_code) pairing.reset();
+            return show_code(true);
+        } else problem = event.text;
+    } else if (event.invite == joining_ && !ours) {
+        if (event.kind == Kind::Asking) join_status = "Now say yes on the other PC…";
+        else {
+            stop_joining();
+            if (event.kind == Kind::Failed) join_problem = event.text;
+            else {
+                add_peer(event.peer);
+                on_joined();
+            }
+        }
+    }
+    changed();
 }
 
 void Model::unpair(const std::string& name) {
@@ -355,17 +398,28 @@ void Model::stop_asking(const Key& key) {
 void Model::confirm_pairing() {
     if (!pairing) return;
     const Pairing current = *std::exchange(pairing, std::nullopt);
+    add_peer(current.peer);
+    if (current.by_code) node_->answer_invite(problem.empty());
+}
+
+void Model::add_peer(const Peer& peer) {
     config_->reload();
-    // pair() replaces a PC with the same name, which must stay the owner's choice.
-    std::string name = current.peer.name;
-    for (int i = 2; config_->find(name); ++i) name = current.peer.name + " " + std::to_string(i);
-    config_->pair({current.peer.key, name});
+    // pair() replaces a PC with the same name, which must stay the owner's choice. One that is paired already keeps its name.
+    std::string name = peer.name;
+    for (int i = 2; config_->find(name); ++i) name = peer.name + " " + std::to_string(i);
+    if (const Peer* known = config_->find(peer.key)) name = known->name;
+    config_->pair({peer.key, name});
     problem = config_->save() ? "" : "The settings could not be saved.";
     peers_changed();
 }
 
 void Model::cancel_pairing() {
     if (!pairing) return;
+    if (pairing->by_code) {
+        pairing.reset();
+        node_->answer_invite(false);
+        return show_code(true);  // The old one is over.
+    }
     if (pairing->incoming) declined_.push_back(pairing->peer.key);
     else stop_asking(pairing->peer.key);
     pairing.reset();
