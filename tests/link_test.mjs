@@ -187,6 +187,34 @@ const tests = {
     await title(page, "Done");
     same(await saved(page), { "one.bin": big });
   },
+  async "the app's link, after beam was killed and started again"() {
+    const home = path.join(work, "app home"), begin = (...more) => {
+      const child = spawn(beam, ["--home", home, ...more]);
+      shares.push(child);
+      child.stdout.on("data", (data) => (log += data));
+      return child;
+    };
+    let log = "";
+    const small = make("app/a.txt", 10);
+    make("app/kept.bin", 200e6);
+    const kept = sha(fs.readFileSync(path.join(work, "app/kept.bin")));
+    let app = begin("--background");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    begin("--link", path.join(work, "app"));
+    for (const end = Date.now() + 15000; !log.includes("https:"); await new Promise((resolve) => setTimeout(resolve, 100))) if (Date.now() > end) throw new Error(`no link: ${log}`);
+    const page = await open(log.match(/https:\S+/)[0].replace("https://throwtop.dev", origin), folders);
+    await title(page, "2 files");
+    await page.click("#download");
+    await reach(page, 0.3);
+    app.kill();
+    await new Promise((resolve) => app.once("exit", resolve));
+    make("app/added later.txt", 10);
+    const at = await progress(page);
+    app = begin("--background");
+    await title(page, "Done", 90000);
+    same(await saved(page), { "app/a.txt": small, "app/kept.bin": kept }); // Not the file that was added
+    return `went on from ${Math.floor(at * 100)}%`;
+  },
   async "a download that is too large says so first"() {
     const page = await open(await linkOf(share("big.bin", "tree")), files + "navigator.storage.estimate = async () => ({ quota: 3e7, usage: 1e7 });");
     await title(page, "4 files");

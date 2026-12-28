@@ -42,7 +42,7 @@ ends: the present only, no history. Updated 2026-12-28.
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.4, one file, built on GitHub, not signed.
-- **Installed:** the build of 1cc34f3 on the PC and the laptop, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
+- **Installed:** the laptop has the build of 1cc34f3, the PC the one with links that survive a restart, both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
   somebody to open beam there. The owner has been asked.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
@@ -65,7 +65,9 @@ ends: the present only, no history. Updated 2026-12-28.
   - "Checking the 50 GB that arrived before" in the row while a file continues. With an older beam only its own half shows.
   - "Verify" on a finished row, and `beam verify`: both PCs compare hashes. The other PC needs the new version too, and beam says so.
   - A shared folder goes on in the middle of a file after a restart; a little over 64 MB of it can come again.
-- **The page** (committed in the site, not pushed, so not live): a download goes on after the tab was closed ("Continue") and skips what
+- **Links survive a restart of beam** (new, not released): killed in the middle of a download and started again, the open tab went on by
+  itself. One open link costs an idle beam about 4 MB and no CPU worth naming. beam must be started, and does not start at sign-in here.
+- **The page** (live since 2026-12-28; the link tests pass against it): a download goes on after the tab was closed ("Continue") and skips what
   is there. Files over 256 MB arrive in parts in a folder `beam-unfinished` and are put together at the end, which takes a while and,
   if there is room, twice the space for a moment. After Cancel the parts stay there. It works with older beams. Their links do not say when
   a file was changed, so only the same link goes on. Without a folder picker (Firefox, Safari) it says first what does not fit.
@@ -89,7 +91,8 @@ ends: the present only, no history. Updated 2026-12-28.
 
 1. A script that tries a build on the laptop: copy, start on its desktop, bring back a picture and the output (offered, not yet answered).
 2. beam between two networks: the laptop on a phone's hotspot.
-3. When the owner says so: push the page, then beam and a release.
+3. When the owner says so: push beam, and a release (0.1.5).
+4. Offered, not answered: opening somebody's link in beam instead of a browser, without pairing, for files too large for a browser.
 
 No `beam mcp` (owner, 2026-12-26): agents use `ssh` and `scp`.
 

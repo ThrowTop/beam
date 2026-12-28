@@ -95,7 +95,8 @@ it is under **Show more options**. [Filey](https://github.com/ThrowTop/Filey-rel
 ## Send to anyone
 
 The other person opens the link on any computer or phone and downloads straight from your PC. You see
-how far they are. The link works until you press Stop or quit beam.
+how far they are. The link works while beam runs, until you press Stop, also after a restart. It gives
+only the files you shared, not what you add to their folder later.
 
 <div align="center">
 <img src="screenshots/link.webp" width="900" alt="beam showing a link being downloaded, next to the page on a phone">

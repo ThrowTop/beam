@@ -102,6 +102,14 @@ bool Model::start(Config config, bool test, std::string& error) {
     preferences_changed();
     announce();
     folders_changed();
+    std::thread([this, home = config_->home()] {  // Links from before
+        std::vector<SavedLink> links = load_links(home);
+        if (links.empty()) return;
+        shell::post([this, links = std::move(links)]() mutable {
+            for (SavedLink& link : links)
+                if (node_) add_link(std::move(link));
+        });
+    }).detach();
     peers_changed();  // And writes the menu: beam may have moved, or be a new version.
     return true;
 }
@@ -458,36 +466,46 @@ void Model::verify(uint64_t transfer) {
 
 void Model::share(std::vector<std::string> paths) {
     collect_files(std::move(paths), [this](std::vector<SourceFile> files) {
-        LinkRow row;
-        row.id = ++last_link_;
-        uint64_t size = 0;
-        for (const SourceFile& file : files) {
-            const std::string item = file.name.substr(0, file.name.find('/'));
-            if (row.title.empty()) row.title = item;
-            else if (row.title != item && !row.title.ends_with(" and more")) row.title += " and more";
-            size += file.size;
-        }
-        row.contents = (files.size() == 1 ? std::string("1 file") : std::to_string(files.size()) + " files") + ", " + size_text(double(size));
-        std::string error;
-        auto share = Share::start(std::move(files), [this, id = row.id](const ShareState& state) {
-            shell::post([this, id, state] {
-                const auto it = std::ranges::find(links, id, &LinkRow::id);
-                if (it == links.end()) return;
-                it->state = state;
-                changed();
-            });
-        }, error);
-        if (!share) {
-            problem = "No link: " + error + ".";
-            changed();
-            return;
-        }
-        row.url = share->url();
-        shares_[row.id] = std::move(share);
-        copy(row.url);
-        links.insert(links.begin(), std::move(row));
+        SavedLink link{{}, std::move(files)};
+        randombytes_buf(link.number.data(), link.number.size());
+        if (!add_link(link)) return;
+        copy(links.front().url);
+        if (save_link(config_->home(), link)) return;
+        problem = "This link will not work after beam restarts: it could not be saved.";
         changed();
     });
+}
+
+bool Model::add_link(SavedLink link) {
+    LinkRow row;
+    row.id = ++last_link_;
+    row.number = link.number;
+    uint64_t size = 0;
+    for (const SourceFile& file : link.files) {
+        const std::string item = file.name.substr(0, file.name.find('/'));
+        if (row.title.empty()) row.title = item;
+        else if (row.title != item && !row.title.ends_with(" and more")) row.title += " and more";
+        size += file.size;
+    }
+    row.contents = (link.files.size() == 1 ? std::string("1 file") : std::to_string(link.files.size()) + " files") + ", " + size_text(double(size));
+    std::string error;
+    auto share = Share::start(std::move(link.files), [this, id = row.id](const ShareState& state) {
+        shell::post([this, id, state] {
+            const auto it = std::ranges::find(links, id, &LinkRow::id);
+            if (it == links.end()) return;
+            it->state = state;
+            changed();
+        });
+    }, error, config_->link_key(link.number));
+    if (share) {
+        row.url = share->url();
+        shares_[row.id] = std::move(share);
+        links.insert(links.begin(), std::move(row));
+    } else {
+        problem = "No link: " + error + ".";
+    }
+    changed();
+    return error.empty();
 }
 
 void Model::stop_sharing(uint64_t link) {
@@ -496,7 +514,10 @@ void Model::stop_sharing(uint64_t link) {
         std::thread([share = std::shared_ptr<Share>(std::move(it->second))]() mutable { share.reset(); }).detach();
         shares_.erase(it);
     }
-    std::erase_if(links, [&](const LinkRow& row) { return row.id == link; });
+    std::erase_if(links, [&](const LinkRow& row) {
+        if (row.id == link) delete_link(config_->home(), row.number);
+        return row.id == link;
+    });
     changed();
 }
 

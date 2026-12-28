@@ -721,7 +721,7 @@ void Window::link_row(const LinkRow& row) {
     const std::string state = asking                            ? "Someone is still downloading. Stop?"
                               : row.state.status == Status::Connecting ? row.contents + ". Connecting..."
                               : row.state.status == Status::Refused    ? "The server refused this link. Stop it and make a new one."
-                              : row.state.receivers.empty()            ? row.contents + ". Copied. Works while beam runs."
+                              : row.state.receivers.empty()            ? row.contents + ". Works while beam runs, until you press Stop."
                                                                        : row.contents;
     y_ += s(21);
     y_ += std::max(s(18), canvas_->text({text, y_, width, s(200)}, to_wide(state), fonts_.caption, kMuted, DT_LEFT, true));

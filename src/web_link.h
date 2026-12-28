@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "config.h"
 #include "files.h"
 
 namespace beam {
@@ -29,7 +30,7 @@ struct ShareState {
 class Share {
 public:
     static std::unique_ptr<Share> start(std::vector<SourceFile> files, std::function<void(const ShareState&)> on_change,
-                                        std::string& error);
+                                        std::string& error, std::optional<LinkKey> key = {});  // Without a key: a new link
     ~Share();  // Ends the link; no on_change after this.
 
     const std::string& url() const;

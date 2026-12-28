@@ -9,6 +9,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <span>
 
@@ -130,6 +131,62 @@ Key reader_seed(const std::array<uint8_t, 16>& secret) { return derive<32>("beam
 Key reader_key(const std::array<uint8_t, 16>& secret) { return public_key_of(reader_seed(secret)); }
 
 Key Config::folder_seed(const std::array<uint8_t, 16>& number) const { return derive<32>("beam folder key", number, seed_); }
+
+LinkKey Config::link_key(const std::array<uint8_t, 16>& number) const {
+    return {derive<16>("beam link secret", number, seed_), derive<16>("beam link host", number, seed_)};
+}
+
+namespace {
+
+fs::path link_path(const fs::path& home, const std::array<uint8_t, 16>& number) { return home / L"links" / (to_wide(half_code(number)) + L".txt"); }
+
+}  // namespace
+
+// Lines of "<size> <modified> <name>|<path>"; no name in Windows has a "|".
+bool save_link(const fs::path& home, const SavedLink& link) {
+    std::string text;
+    for (const SourceFile& file : link.files)
+        text += std::to_string(file.size) + " " + std::to_string(file.modified) + " " + file.name + "|" + to_utf8(file.path.native()) + "\n";
+    std::error_code code;
+    fs::create_directories(home / L"links", code);
+    return write_all(link_path(home, link.number), text);
+}
+
+std::vector<SavedLink> load_links(const fs::path& home) {
+    std::vector<std::pair<uint64_t, SavedLink>> found;
+    std::error_code code;
+    for (fs::directory_iterator it(home / L"links", code), end; !code && it != end; it.increment(code)) {
+        const auto number = it->path().extension() == L".txt" ? from_half_code(to_utf8(it->path().stem().native())) : std::nullopt;
+        if (!number) continue;
+        SavedLink link{*number, {}};
+        const std::string text = read_all(it->path()).value_or("");
+        // The receivers ask for files by their place in the list, so one that cannot be read makes all of it useless.
+        bool whole = !text.empty();
+        for (size_t at = 0; whole && at < text.size();) {
+            const size_t stop = std::min(text.find('\n', at), text.size());
+            const std::string_view line(text.data() + at, stop - at);
+            at = stop + 1;
+            SourceFile file;
+            const char* const last = line.data() + line.size();
+            const auto size = std::from_chars(line.data(), last, file.size);
+            const auto modified = size.ptr == last ? size : std::from_chars(size.ptr + 1, last, file.modified);
+            const size_t name = size_t(modified.ptr - line.data()) + 1, bar = line.find('|');
+            whole = size.ec == std::errc{} && modified.ec == std::errc{} && bar != std::string_view::npos && name < bar && stop < text.size();
+            if (!whole) break;
+            file.name = line.substr(name, bar - name);
+            file.path = to_wide(line.substr(bar + 1));
+            whole = !file.path.empty();
+            link.files.push_back(std::move(file));
+        }
+        if (whole) found.emplace_back(file_info(it->path()).value_or(FileInfo{}).modified, std::move(link));
+    }
+    std::ranges::stable_sort(found, {}, [](const auto& one) { return one.first; });
+    std::vector<SavedLink> links;
+    for (auto& [time, link] : found) links.push_back(std::move(link));
+    return links;
+}
+
+void delete_link(const fs::path& home, const std::array<uint8_t, 16>& number) { DeleteFileW(link_path(home, number).c_str()); }
 
 FolderCode Config::code_for(const std::array<uint8_t, 16>& number, const fs::path& path) const {
     const std::string name = to_utf8((path.has_filename() ? path : path.parent_path()).filename().native());

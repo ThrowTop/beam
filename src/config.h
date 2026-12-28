@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "files.h"
+
 namespace beam {
 
 using Key = std::array<uint8_t, 32>;
@@ -43,6 +45,19 @@ struct SharedFolder {
     bool operator==(const SharedFolder&) const = default;
 };
 
+// A link for browsers. `host` lets only this PC come back as its sender; it is not in the link.
+struct LinkKey {
+    std::array<uint8_t, 16> secret{}, host{};
+};
+// One that works again after a restart: exactly the files it was made for, not what is in their folders by now.
+struct SavedLink {
+    std::array<uint8_t, 16> number{};  // The keys come from it and this PC's identity.
+    std::vector<SourceFile> files;
+};
+bool save_link(const std::filesystem::path& home, const SavedLink& link);
+std::vector<SavedLink> load_links(const std::filesystem::path& home);  // Oldest first
+void delete_link(const std::filesystem::path& home, const std::array<uint8_t, 16>& number);
+
 // A code is a public key as 64 hexadecimal digits.
 std::string to_code(const Key& key);
 std::optional<Key> from_code(std::string_view code);
@@ -68,6 +83,7 @@ public:
     // The code, and the seed of its key, of a folder shared from here.
     FolderCode code_for(const std::array<uint8_t, 16>& number, const std::filesystem::path& path) const;
     Key folder_seed(const std::array<uint8_t, 16>& number) const;
+    LinkKey link_key(const std::array<uint8_t, 16>& number) const;
 
     const Peer* find(std::string_view name) const;
     const Peer* find(const Key& key) const;

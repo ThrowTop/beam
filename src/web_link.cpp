@@ -65,19 +65,13 @@ std::optional<Bytes> from_base64(const std::string& text) {
     return bytes;
 }
 
-std::string random_token() {
-    uint8_t bytes[16];
-    randombytes_buf(bytes, sizeof bytes);
-    return to_base64(bytes, sizeof bytes);
-}
-
 std::string dump(const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); }
 
 // What the link's secret gives: the room name the server sees, and the key it does not.
 class Secret {
 public:
-    Secret() {
-        randombytes_buf(secret_, sizeof secret_);
+    explicit Secret(const std::array<uint8_t, 16>& secret) {
+        std::ranges::copy(secret, secret_);
         unsigned char prk[crypto_kdf_hkdf_sha256_KEYBYTES], room[16];
         crypto_kdf_hkdf_sha256_extract(prk, nullptr, 0, secret_, sizeof secret_);
         crypto_kdf_hkdf_sha256_expand(room, sizeof room, "beam room", 9, prk);
@@ -286,6 +280,7 @@ struct Guest {
 }  // namespace
 
 struct Share::Impl {
+    explicit Impl(const LinkKey& key) : secret(key.secret) {}
     Secret secret;
     std::string url;
     std::vector<SourceFile> files;
@@ -610,7 +605,8 @@ struct Share::Impl {
 
 Share::Share(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
-std::unique_ptr<Share> Share::start(std::vector<SourceFile> files, std::function<void(const ShareState&)> on_change, std::string& error) {
+std::unique_ptr<Share> Share::start(std::vector<SourceFile> files, std::function<void(const ShareState&)> on_change, std::string& error,
+                                    std::optional<LinkKey> key) {
     if (files.empty()) error = "there are no files in it";
     else if (files.size() > kMaxFiles) error = "a link can have up to 100,000 files; put them in a zip file";
     else if (sodium_init() < 0 || !crypto_aead_aes256gcm_is_available()) error = "this processor has no AES instructions";
@@ -621,14 +617,19 @@ std::unique_ptr<Share> Share::start(std::vector<SourceFile> files, std::function
     }();
     (void)once;
 
-    auto impl = std::make_unique<Impl>();
+    if (!key) {
+        key.emplace();
+        randombytes_buf(key->secret.data(), key->secret.size());
+        randombytes_buf(key->host.data(), key->host.size());
+    }
+    auto impl = std::make_unique<Impl>(*key);
     impl->url = kPage + impl->secret.code();
     impl->files = std::move(files);
     impl->make_list();
     impl->on_change = std::move(on_change);
     Impl* self = impl.get();
     // After this thread: the queue keeps what arrives before it runs.
-    impl->signal = std::make_unique<Signal>("/beam/signal/" + impl->secret.room() + "?host=" + random_token(),
+    impl->signal = std::make_unique<Signal>("/beam/signal/" + impl->secret.room() + "?host=" + to_base64(key->host.data(), key->host.size()),
         Signal::Events{
             [self, queue = impl->queue](bool connected) {
                 queue->post([self, connected] {

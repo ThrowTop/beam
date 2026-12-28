@@ -83,6 +83,8 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - `hyperdht_stream_pause` does not hold the sender back, and ends the stream after a while. Whatever is slower than the
   network needs its own count of taken bytes, as in `tunnel`.
 - Never use libuv's thread pool (`uv_queue_work`, `uv_fs_*` with a callback): its threads never end and take 32 MB.
+- A link made in the window works again after a restart, until Stop: `links\<number>.txt` in the settings has exactly the files it was made
+  for, never what is in their folder by now. Its secret comes from the number and this PC's identity. `beam link` ends with Ctrl+C.
 - The other end of a link is the page in `C:\custom\code\site\throwtop.github.io` (throwtop.dev/beam),
   and its signalling a free Cloudflare Worker, `beam-signal`. Work on beam may change the page in `beam/` there
   (owner), by that repository's `AGENTS.md` and `SITE.md`; when beam changes, check that the page still says the truth. Installed copies of beam outlive a page

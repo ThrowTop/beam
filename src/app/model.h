@@ -30,12 +30,13 @@ struct Pairing {
     bool operator==(const Pairing&) const = default;
 };
 
-// Files anyone with the link can download, until it is stopped or beam quits.
+// Files anyone with the link can download while beam runs, until it is stopped.
 struct LinkRow {
     uint64_t id = 0;
     std::string title;
     std::string contents;  // "3 files, 20 MB"
     std::string url;
+    std::array<uint8_t, 16> number{};  // Of the SavedLink
     ShareState state;
     bool operator==(const LinkRow&) const = default;
 };
@@ -136,6 +137,7 @@ public:
 
 private:
     void collect_files(std::vector<std::string> paths, std::function<void(std::vector<SourceFile>)> then);
+    bool add_link(SavedLink link);
     void show(const TransferRow& row);
     void notify(const TransferRow& row);
     void change(const std::function<void(Config&)>& edit);

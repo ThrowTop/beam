@@ -96,6 +96,23 @@ int main() {
         check(beam::make_plan(root, {{key, {}, beam::Entry{"a.txt", {5, 1}}}}, true).removed.empty(), "deleted there, changed here");
     }
     {
+        const beam::SavedLink one{{1, 2}, {{home / L"b\u00e5t.bin", "b\xc3\xa5t.bin", 80'000'000'000, 77}, {home / "x" / "y z", "x/y z", 0, 0}}}, two{{3}, one.files};
+        check(beam::load_links(home).empty(), "no links");
+        check(beam::save_link(home, one), "save a link");
+        Sleep(20);
+        check(beam::save_link(home, two), "save another link");
+        for (const char* text : {"", "x", "1 2", "1 2 a|", "1 2 |C:\\a\n", "1 a|C:\\a\n", "1 2 a|C:\\a\nrest"})
+            for (const wchar_t* name : {L"0a000000000000000000000000000000.txt", L"short.txt"}) {
+                beam::write_all(home / "links" / name, text);
+                check(beam::load_links(home).size() == 2, "a broken link is left out");
+            }
+        const auto links = beam::load_links(home);
+        const auto same = [](const beam::SourceFile& a, const beam::SourceFile& b) { return a.path == b.path && a.name == b.name && a.size == b.size && a.modified == b.modified; };
+        check(links.size() == 2 && links[0].number == one.number && links[1].number == two.number && std::ranges::equal(links[0].files, one.files, same), "links after a restart, oldest first");
+        beam::delete_link(home, one.number);
+        check(beam::load_links(home).size() == 1, "a stopped link is forgotten");
+    }
+    {
         // Downloads of shared folders, over a restart.
         const auto root = home / "parts", hidden = root / ".beam";
         std::filesystem::create_directories(hidden);
