@@ -42,7 +42,7 @@ Drop files on "Anyone, with a link" and paste the link in a chat. It opens in a 
 <td valign="top">
 
 ### It picks up where it stopped
-Connection lost in the middle of 80 GB? It continues from there. PC off? beam keeps trying until it is back. Neither PC goes to sleep in the middle.
+Connection lost in the middle of 80 GB? It continues from there. PC off? beam keeps trying until it is back. A PC that is plugged in stays awake until it is done.
 
 </td>
 <td valign="top">
