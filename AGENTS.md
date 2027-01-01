@@ -21,7 +21,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   serving and copying), `folder_files` (their names, lists and moves on disk), `wire` (reading and writing messages),
   `tunnel` (carries `ssh` to a paired PC), `invite` (pairing with a code), `clips` (the shared clipboard's connections), `clip_image` (its pictures),
   `background` (work on a thread that ends right after), `awake` (no sleep during a transfer), `files` (disk and names from the other PC), `config` (identity, pairings, settings), `transfers` (events to one row per
-  transfer), `report` (the lines of `--json`), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
+  transfer), `report` (the lines of `--json`), `journal` (`log.txt` in the settings: how transfers went, without names of files), `discovery` (PCs on the local network, through Windows' mDNS service), `web_link`
   (links for browsers, over WebRTC), `update` (new releases from GitHub), `main` (command line). `src/app/` is the app: `main` (start, tray menu,
   helper modes), `model` (main-thread state and the node), `window` (pages, drawn by `canvas` with GDI),
   `drop` (files dragged onto it), `tray` (icon, menus, notifications), `menus` (the right-click
@@ -64,6 +64,9 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - The wire format is at the top of `src/node.cpp`; raise `kVersion` when it changes, unless older versions keep working, as with the
   plan and Verify: then try it against an older `beam.exe`. Shared folders have their own at the
   top of `src/folders.cpp`, with a version of their own.
+- An unfinished send of the app is a file in `sends` in the settings, until it ends; then it goes on after a restart. Sends of the command line are not kept.
+- A received part counts after a restart only as far as its `.safe` note, like in shared folders. Without a restart nothing is read again:
+  both PCs keep the hash while the bytes pass.
 - Shared folders (owner): one PC owns a folder, everybody else has a read-only copy; no scanning, very simple. A reader can
   only ask for "number n of your list", never for a path. Keep it so: no message from a reader carries a name or data.
 - After a restart, a part of a shared folder's file counts only as far as its `.safe` note says: that much was flushed to the drive. A
@@ -88,11 +91,14 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
 - The other end of a link is the page in `C:\custom\code\site\throwtop.github.io` (throwtop.dev/beam),
   and its signalling a free Cloudflare Worker, `beam-signal`. Work on beam may change the page in `beam/` there
   (owner), by that repository's `AGENTS.md` and `SITE.md`; when beam changes, check that the page still says the truth. Installed copies of beam outlive a page
-  version: a change to their messages must keep working with the other side's old version. No relay
-  or paid service (owner).
+  version: a change to their messages must keep working with the other side's old version.
+- The relay (owner): only for links, only where no direct connection is possible, only small downloads, and it must never be able to cost
+  money, whoever abuses it. So it is in `beam-signal`, on Cloudflare's free plan, which stops with an error and never bills, and the
+  Worker itself keeps to hard limits (the head of its `signal.js` has the arithmetic). Never TURN, a paid plan, or anything else that
+  is billed by use. `beam.exe` built with `BEAM_TEST_SIGNAL` uses a server on this PC; never release one.
 - WebRTC is libdatachannel 0.25.0 (MPL-2.0) with Mbed TLS 3.6.8, static, from `C:\custom\repos`;
   `cmake/mbedtls_config.h` has its settings.
-- After a change to `web_link`, run `tests/link_test.mjs` (its head says how; `build/link-test` has
+- After a change to `web_link`, run `tests/link_test.mjs` with `SITE` (its head says how: it starts the page and the Worker on this PC, and only then tests the relay; `build/link-test` has
   playwright-core), also with an older `beam.exe` (`OLD=1`). To try a page that is not live: run `vite` in the site with
   `SIGNAL=wss://throwtop.dev`, and give its address as the last argument. Browser and beam are on
   one PC there, so it does not show that two networks connect.

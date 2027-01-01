@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 50dc727..6a581a6 100644
+index 50dc727..35961df 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -33,7 +33,15 @@ option(HYPERDHT_EXPORT_CXX
@@ -58,6 +58,58 @@ index 50dc727..6a581a6 100644
  # === Tests ===
  
  option(HYPERDHT_BUILD_TESTS "Build tests" ON)
+@@ -327,6 +341,7 @@ if(HYPERDHT_BUILD_TESTS)
+     add_unit_test(test_noise_cross)
+     add_unit_test(test_secret_stream)
+     add_unit_test(test_stream_pause)
++    add_unit_test(test_diagnostics)
+     add_unit_test(test_crypto_verify)
+     add_unit_test(test_routing_table)
+     add_unit_test(test_wire_compat)
+diff --git a/cmake/HardenUdx.cmake b/cmake/HardenUdx.cmake
+index 8be1108..62229a2 100644
+--- a/cmake/HardenUdx.cmake
++++ b/cmake/HardenUdx.cmake
+@@ -1,3 +1,13 @@
++# Replaces one place in `code`, and stops the build when libudx no longer has it.
++function(hyperdht_replace_udx anchor replacement)
++    string(FIND "${code}" "${anchor}" found)
++    if(found EQUAL -1)
++        message(FATAL_ERROR "libudx changed; review cmake/HardenUdx.cmake before building. Not found:\n${anchor}")
++    endif()
++    string(REPLACE "${anchor}" "${replacement}" code "${code}")
++    set(code "${code}" PARENT_SCOPE)
++endfunction()
++
+ # Keep the submodule pristine; compile a guarded copy on every build path.
+ function(hyperdht_harden_udx source output)
+     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+@@ -31,5 +41,25 @@ function(hyperdht_harden_udx source output)
+     string(REPLACE "${close_anchor}"
+         "  if (udx->teardown && socket != NULL && !(socket->status & UDX_SOCKET_CLOSED) && socket->streams == NULL) {" code "${code}")
+     string(REPLACE "  ref_dec(event->udx);" "  ref_dec(udx);" code "${code}")
++
++    # A callback that blocked the loop leaves its clock behind. An ack that waited meanwhile then measures a
++    # delay of 0 ms, and BBR sends 4 packets at a time until that minimum expires after 10 s.
++    hyperdht_replace_udx("  udx_socket_t *socket = handle->data; // todo: cast"
++        "  uv_update_time(handle->loop);\n\n  udx_socket_t *socket = handle->data; // todo: cast")
++
++    # The count of packets sent again has 16 bits and wraps in a long transfer. hyperdht_stream_stats reads
++    # dropped_sacks instead, which has 32 and is otherwise read by nobody: it counts them from here on.
++    hyperdht_replace_udx("      stream->dropped_sacks++;" "")
++    hyperdht_replace_udx("  stream->retransmit_count++;" "  stream->retransmit_count++;\n  stream->dropped_sacks++;")
++
++    # A packet that Windows refuses at once (the network is gone for a moment, or it is too large for a VPN) was
++    # taken for one that is still being sent. It was never sent again, and the stream hung for good.
++    hyperdht_replace_udx("(struct sockaddr *) &pkt->remote_addr, on_stream_data_write);\n    if (err) {\n"
++        "(struct sockaddr *) &pkt->remote_addr, on_stream_data_write);\n    if (err) {\n      deref_packet(pkt);\n")
++
++    # Larger packets than 1200 bytes were never tried, because the packet to fill up had to be as large already.
++    # Upstream has this since libudx #287.
++    hyperdht_replace_udx("  if (wanted_size > pkt->size) {\n    return 0;\n  }\n\n" "")
++    hyperdht_replace_udx("  if (padding_size > 255) {" "  if (padding_size < 0 || padding_size > 255) {")
+     file(WRITE "${output}" "${code}")
+ endfunction()
 diff --git a/cmake/VendoredDeps.cmake b/cmake/VendoredDeps.cmake
 new file mode 100644
 index 0000000..b9151a8
@@ -169,10 +221,60 @@ index 9175a09..f47d3d6 100644
      void update();
      void commit(const query::QueryReply& node, uint64_t gen);
 diff --git a/include/hyperdht/dht.hpp b/include/hyperdht/dht.hpp
-index 748b500..ef5ff07 100644
+index 748b500..6a696dc 100644
 --- a/include/hyperdht/dht.hpp
 +++ b/include/hyperdht/dht.hpp
-@@ -768,9 +768,11 @@ public:
+@@ -49,6 +49,8 @@
+ 
+ namespace hyperdht {
+ 
++struct ConnState;  // One dial (src/connect.cpp)
++
+ // ---------------------------------------------------------------------------
+ // JS-default constants exposed so tests and callers can reference the
+ // same values without hardcoding literals across multiple files.
+@@ -222,11 +224,15 @@ namespace ConnectError {
+     constexpr int PEER_CONNECTION_FAILED = -3;  // JS: PEER_CONNECTION_FAILED — all relay handshakes failed
+     constexpr int NO_ADDRESSES          = -4;  // Server replied but provided no connectable addresses
+     constexpr int HOLEPUNCH_FAILED      = -5;  // JS: CANNOT_HOLEPUNCH — holepunch probing failed
+-    constexpr int HOLEPUNCH_TIMEOUT     = -6;  // JS: HOLEPUNCH_ABORTED or HOLEPUNCH_DOUBLE_RANDOMIZED_NATS
++    constexpr int HOLEPUNCH_TIMEOUT     = -6;  // JS: HOLEPUNCH_ABORTED
+     constexpr int RELAY_FAILED          = -7;  // JS: RELAY_ABORTED — blind relay pairing failed
+     constexpr int SERVER_ERROR          = -8;  // JS: SERVER_ERROR / SERVER_INCOMPATIBLE — the
+                                                // Noise-authenticated server replied with a terminal
+                                                // payload (version!=1, error!=NONE, or missing udx)
++    // From here on the same numbers as in the C API, which has -9 for SERVER_ERROR.
++    constexpr int HOLEPUNCH_BUSY        = -10; // JS: HOLEPUNCH_ABORTED — our last random punch has
++                                               // to end first, and random_punch_interval to pass
++    constexpr int BOTH_NATS_RANDOM      = -11; // JS: HOLEPUNCH_DOUBLE_RANDOMIZED_NATS — only a relay helps
+ 
+     // strerror() for the codes above. Returns a static string, never null;
+     // an unrecognised code gives "UNKNOWN".
+@@ -247,6 +253,8 @@ namespace ConnectError {
+             case HOLEPUNCH_TIMEOUT:      return "HOLEPUNCH_TIMEOUT";
+             case RELAY_FAILED:           return "RELAY_FAILED";
+             case SERVER_ERROR:           return "SERVER_ERROR";
++            case HOLEPUNCH_BUSY:         return "HOLEPUNCH_BUSY";
++            case BOTH_NATS_RANDOM:       return "BOTH_NATS_RANDOM";
+             default:                     return "UNKNOWN";
+         }
+     }
+@@ -333,6 +341,14 @@ struct ConnectOptions {
+     // JS: opts.relayKeepAlive || 5000 — keep-alive for the relay socket
+     uint64_t relay_keep_alive = 5000;
+ 
++    // Beyond JS: a dial always ends. Long enough for the slowest way that can
++    // still succeed: some 20 s of lookups, handshakes and dead relays, 10 s
++    // until round 2, and a random punch of 1750 probes, 35 s with exact timers
++    // and 54 s with those of Windows. The server gives up 45 s after the punch
++    // started. The result is then HOLEPUNCH_TIMEOUT, or PEER_CONNECTION_FAILED
++    // when the server never answered.
++    uint64_t timeout_ms = 90000;
++
+     // --- Remaining deferred JS options ---
+     //
+     //  - `createSecretStream`: factory hook for a custom secret-stream
+@@ -768,9 +784,11 @@ public:
                             const noise::Keypair& keypair,
                             std::function<void()> on_done = nullptr);
  
@@ -186,8 +288,84 @@ index 748b500..ef5ff07 100644
  
      // --- Mutable / Immutable storage (JS: dht.{immutable,mutable}{Put,Get}) ---
  
+@@ -1118,6 +1136,8 @@ private:
+     std::shared_ptr<query::Query> bootstrap_query_;
+     std::vector<std::shared_ptr<query::Query>> refresh_queries_;
+ 
++    std::vector<std::weak_ptr<ConnState>> dials_;  // For abandon_dials()
++
+     // §15 event callback slots.
+     NetworkChangeCallback on_network_change_;
+     NetworkUpdateCallback on_network_update_;
+@@ -1155,6 +1175,7 @@ private:
+                     const noise::Keypair& keypair,
+                     const ConnectOptions& opts,
+                     ConnectCallback on_done, ConnectCancel* cancel = nullptr);
++    void abandon_dials();
+ 
+     // §2: one-shot background FIND_NODE(our_id) seeded from
+     // opts_.bootstrap. Caller is bind(); see JS _bootstrap()/
+diff --git a/include/hyperdht/holepunch.hpp b/include/hyperdht/holepunch.hpp
+index 89d49bc..c7055ba 100644
+--- a/include/hyperdht/holepunch.hpp
++++ b/include/hyperdht/holepunch.hpp
+@@ -89,8 +89,16 @@ HolepunchPayload decode_holepunch_payload(const uint8_t* data, size_t len);
+ // Holepunch result
+ // ---------------------------------------------------------------------------
+ 
++// Why a punch did not even start. Everything else is just a punch that found no way through.
++enum class HolepunchFailure {
++    NONE,
++    THROTTLED,  // Another random punch is running, or ended less than random_punch_interval ago.
++    BOTH_RANDOM,  // `aborted` is set too.
++};
++
+ struct HolepunchResult {
+     bool success = false;
++    HolepunchFailure failure = HolepunchFailure::NONE;
+     // A local veto or double-random NAT aborts the punch before probing.
+     // Both corresponding JS errors opt into Hyperswarm's relay retry.
+     bool aborted = false;
+@@ -277,6 +285,7 @@ struct PunchStats {
+     int punches_open = 0;            // Total OPEN-firewall direct connects (B2)
+     int random_punch_limit = 1;      // Max concurrent random punches (JS default: 1)
+     uint64_t random_punch_interval = DEFAULT_RANDOM_PUNCH_INTERVAL_MS;
++    uint64_t try_later_wait = 10000;  // JS tryLater: a pause of this to twice this
+ 
+     // JS: roundPunch rate-limit check (connect.js:638-664)
+     bool can_random_punch(uint64_t now) const {
+@@ -343,9 +352,14 @@ public:
+     void on_abort(std::function<void()> cb) { on_abort_ = std::move(cb); }
+ 
+     // Start punching — picks the right strategy based on firewall combo
+-    // Returns false if RANDOM+RANDOM (impossible)
++    // Returns false if nothing was started: RANDOM+RANDOM, an UNKNOWN side,
++    // no verified address, or is_throttled(). on_abort does not fire then.
+     bool punch();
+ 
++    // JS roundPunch (connect.js:636-644): this punch is a random one, and
++    // has to wait because of another one. Nothing to wait for once it runs.
++    bool is_throttled() const;
++
+     // Stop punching
+     void stop();
+ 
+@@ -570,7 +584,12 @@ void holepunch_connect(rpc::RpcSocket& socket,
+                        socket_pool::SocketPool* birthday_pool,
+                        PunchStats* stats, HolepunchVetoFn veto,
+                        std::vector<peer_connect::RelayInfo> fallback_relays,
+-                       std::function<void()>* cancel_out);
++                       std::function<void()>* cancel_out,
++                       // With a blind relay both sides keep the session while
++                       // a random punch waits for its turn. Without one the
++                       // server forgets it first, so a throttled punch ends
++                       // with HolepunchFailure::THROTTLED (JS: c.relayToken).
++                       bool wait_for_turn = false);
+ 
+ // ---------------------------------------------------------------------------
+ // Utility functions (JS: Holepuncher.localAddresses, Holepuncher.matchAddress)
 diff --git a/include/hyperdht/hyperdht.h b/include/hyperdht/hyperdht.h
-index b6447fe..8bcc425 100644
+index b6447fe..716240f 100644
 --- a/include/hyperdht/hyperdht.h
 +++ b/include/hyperdht/hyperdht.h
 @@ -107,7 +107,8 @@ typedef struct {
@@ -200,7 +378,16 @@ index b6447fe..8bcc425 100644
  
      /**
       * §2: auto-bootstrap against the 3 canonical public HyperDHT nodes
-@@ -652,6 +653,15 @@ HYPERDHT_API void hyperdht_stream_resume(hyperdht_stream_t* stream);
+@@ -418,7 +419,7 @@ HYPERDHT_API int hyperdht_connect_ex(hyperdht_t* dht,
+  * Connect to a remote peer by public key.
+  * Orchestrates: findPeer → handshake → holepunch → ready.
+  * @param remote_pk   32-byte public key of the target
+- * @param cb          called when connection succeeds or fails
++ * @param cb          called when connection succeeds or fails, 90 s later at the latest
+  * @param userdata    passed to cb
+  * @return            0 on success (async), negative on error
+  */
+@@ -652,11 +653,44 @@ HYPERDHT_API void hyperdht_stream_resume(hyperdht_stream_t* stream);
   */
  HYPERDHT_API void hyperdht_stream_close(hyperdht_stream_t* stream);
  
@@ -216,6 +403,73 @@ index b6447fe..8bcc425 100644
  /**
   * Check if the stream has completed the header exchange and is ready.
   */
+ HYPERDHT_API int hyperdht_stream_is_open(const hyperdht_stream_t* stream);
+ 
++/** What a stream's connection does, to say why it is slow. */
++typedef struct {
++    uint32_t rtt_ms;            /**< Delay there and back, averaged. 0: under 1 ms, or nothing measured yet */
++    uint32_t min_rtt_ms;        /**< Shortest delay of about the last 10 s. rtt_ms far above it means a queue on the way.
++                                     0: nothing measured yet */
++    uint32_t cwnd_bytes;        /**< How much may be on the way, as far as the network allows */
++    uint32_t send_window_bytes; /**< How much may be on the way, as far as the other side allows. The smaller of the two counts */
++    uint32_t mtu;               /**< Largest packet in use, with its IP and UDP headers */
++    uint64_t packets_sent;      /**< Data, acknowledgements and everything sent again */
++    uint64_t packets_resent;    /**< In packets_sent: those sent again, because they were lost or seemed to be */
++    uint64_t bytes_sent;        /**< In packets_sent, without IP and UDP headers */
++    uint64_t bytes_received;    /**< Likewise, from the other side */
++    int relayed;                /**< 1 while the stream goes through a blind relay, 0 when it is direct */
++} hyperdht_stream_stats_t;
++
++/**
++ * Read the numbers of a stream. They are counted anyway: this only copies them,
++ * so it costs nothing while it is not called. Safe in every stream callback.
++ *
++ * @return 0, or -1 once the stream is closed (also in on_close); `out` is not touched then
++ */
++HYPERDHT_API int hyperdht_stream_stats(const hyperdht_stream_t* stream,
++                                       hyperdht_stream_stats_t* out);
++
+ /**
+  * Unordered, unreliable encrypted datagrams over the same SecretStream
+  * keys as the reliable stream. Mirrors `SecretStreamDuplex::send_udp`
+@@ -747,6 +781,13 @@ HYPERDHT_API int hyperdht_connect_and_open_stream(
+ #define HYPERDHT_ERR_RELAY_FAILED       (-7)
+ #define HYPERDHT_ERR_CANCELLED          (-8)
+ #define HYPERDHT_ERR_SERVER_ERROR       (-9)
++/** One of the two NATs needs a random punch, and only one of those runs at a time, 20 s apart.
++ *  Nothing is wrong with the two networks: connect again in a while. */
++#define HYPERDHT_ERR_HOLEPUNCH_BUSY     (-10)
++/** Both NATs take another port for every address they talk to (two mobile networks, for example), so neither side
++ *  can tell the other where to send. Trying again does not help: one of them needs another network, or a blind relay.
++ *  Before, this was HYPERDHT_ERR_HOLEPUNCH_TIMEOUT. */
++#define HYPERDHT_ERR_BOTH_NATS_RANDOM   (-11)
+ 
+ /** Return a static human-readable description for a C connect error code.
+  *  Terminal server-handshake errors use HYPERDHT_ERR_SERVER_ERROR; -8 remains
+@@ -768,8 +809,23 @@ HYPERDHT_API const char* hyperdht_system_strerror(int error);
+ 
+ /* --- C2: DHT state --- */
+ 
++/** 1 while nodes of the DHT answer. Judged every 5 s from at least 4 requests, so an idle node notices a dead
++ *  network after about a minute. 1 from the start: see hyperdht_is_bootstrapped for the first contact. */
+ HYPERDHT_API int hyperdht_is_online(const hyperdht_t* dht);
++/** 1 when nodes answer, but more than half of the requests have been lost for a while. */
+ HYPERDHT_API int hyperdht_is_degraded(const hyperdht_t* dht);
++/**
++ * This PC's NAT, from the addresses that nodes of the DHT saw lately: one of the HYPERDHT_FIREWALL_* values.
++ *
++ *  - OPEN:       nodes reach this PC without being asked, at the port it is bound to
++ *  - CONSISTENT: every node sees the same port, so a holepunch is easy
++ *  - RANDOM:     every node sees another port. A holepunch then needs a CONSISTENT other side, and takes
++ *                up to a minute (see HYPERDHT_ERR_BOTH_NATS_RANDOM)
++ *  - UNKNOWN:    fewer than 4 answers yet, or they name different IP addresses
++ *
++ * Costs nothing and sends nothing. A connect measures again, on the socket it uses.
++ */
++HYPERDHT_API int hyperdht_nat_type(const hyperdht_t* dht);
+ HYPERDHT_API int hyperdht_is_persistent(const hyperdht_t* dht);
+ HYPERDHT_API int hyperdht_is_bootstrapped(const hyperdht_t* dht);
+ HYPERDHT_API int hyperdht_is_suspended(const hyperdht_t* dht);
 diff --git a/include/hyperdht/messages.hpp b/include/hyperdht/messages.hpp
 index 0d29b28..b9268db 100644
 --- a/include/hyperdht/messages.hpp
@@ -285,6 +539,27 @@ index 0000000..0b93782
 +};
 +
 +}  // namespace hyperdht
+diff --git a/include/hyperdht/relay_upgrade.hpp b/include/hyperdht/relay_upgrade.hpp
+index 22874f6..d6038be 100644
+--- a/include/hyperdht/relay_upgrade.hpp
++++ b/include/hyperdht/relay_upgrade.hpp
+@@ -156,6 +156,8 @@ public:
+     bool is_relay_closed() const { return relay_closed_; }
+     bool is_upgraded()     const { return upgraded_; }
+     bool is_valid_upgrade() const { return valid_upgrade_; }
++    // The stream's packets leave for the peer itself, not for the relay.
++    bool is_direct()       const { return direct_; }
+ 
+ private:
+     void confirm_direct_upgrade(UpgradeState st);
+@@ -170,6 +172,7 @@ private:
+     udx_socket_t* direct_socket_ = nullptr;
+     bool valid_upgrade_   = true;    // #266 flag
+     bool upgraded_        = false;   // one-shot onsocket guard
++    bool direct_          = false;   // the migration took place
+     bool awaiting_direct_ = false;   // confirmDirectUpgrade armed
+     bool relay_closed_    = false;
+     bool alive_           = true;    // false after on_stream_closed()
 diff --git a/include/hyperdht/rpc.hpp b/include/hyperdht/rpc.hpp
 index 2d42e24..3bd67b1 100644
 --- a/include/hyperdht/rpc.hpp
@@ -370,10 +645,111 @@ index 051466b..71c0087 100644
      std::vector<RelayNode> retired;
      if (running_) {
 diff --git a/src/connect.cpp b/src/connect.cpp
-index 9905d73..06fee73 100644
+index 9905d73..8302b97 100644
 --- a/src/connect.cpp
 +++ b/src/connect.cpp
-@@ -709,6 +709,82 @@ void HyperDHT::do_connect(const noise::PubKey& remote_pk,
+@@ -102,6 +102,8 @@ struct ConnState {
+     std::shared_ptr<void> pool_socket_keepalive;
+     // Passive wait timer (OPEN firewall path) — RAII
+     std::unique_ptr<async_utils::UvTimer> passive_timer;
++    // ConnectOptions::timeout_ms. Gone as soon as the dial has its result.
++    std::unique_ptr<async_utils::UvTimer> deadline;
+     // §6 ConnectOptions snapshot (copied, not referenced — opts may
+     // outlive the original scope once we enter async territory).
+     bool fast_open = true;
+@@ -170,6 +172,7 @@ struct ConnState {
+     void complete(int err, const ConnectResult& result = {}) {
+         if (completed) return;  // Prevent double invocation (firewall + holepunch race)
+         completed = true;
++        deadline.reset();
+         if (passive_timer) passive_timer->stop();
+ 
+         // JS connect.js:464-468 — prefer the server's hints, then discovery replies.
+@@ -247,25 +250,63 @@ static void check_exhaustion(std::shared_ptr<ConnState> state);
+ static void start_find_peer(std::shared_ptr<ConnState> state, bool use_cached = true);
+ static void abort_relay_chain(const std::shared_ptr<ConnState>& state);
+ 
++// Ends a dial whatever it is doing. `completed` is set already, so nothing that
++// still comes back can touch it. Only from a clean frame (a timer): the query,
++// the punch or the relay chain may be in the middle of a callback otherwise.
++static void tear_down(const std::shared_ptr<ConnState>& state,
++                      const std::shared_ptr<bool>& alive, int error) {
++    state->deadline.reset();
++    state->passive_timer.reset();
++    if (auto query = std::move(state->query)) query->destroy();
++    if (*alive) {
++        if (auto cancel = std::exchange(state->cancel_holepunch, nullptr)) cancel();
++        abort_relay_chain(state);
++        udx::destroy_stream_once(std::exchange(state->raw_stream, nullptr));
++    }
++    auto done = std::move(state->on_done);
++    if (done) done(error, {});
++}
++
+ static void cancel_connect(const std::shared_ptr<ConnState>& state) {
+     const auto alive = state->alive.lock();
+     if (state->completed || !alive || !*alive) return;
+     state->completed = true;
+ 
+-    // Tear down outside callbacks that may be using the query or relay chain.
+     auto task = std::make_shared<async_utils::UvTimer>(state->socket->loop());
+     task->start([state, task, alive] {
+-        state->passive_timer.reset();
+-        if (auto query = std::move(state->query)) query->destroy();
+-        if (*alive) {
+-            abort_relay_chain(state);
+-            udx::destroy_stream_once(std::exchange(state->raw_stream, nullptr));
+-        }
+-        auto done = std::move(state->on_done);
+-        if (done) done(ConnectError::DESTROYED, {});
++        tear_down(state, alive, ConnectError::DESTROYED);
+     }, 0);
+ }
+ 
++// Every path has limits of its own, but complete_error() can wait for a punch
++// or a relay, and one that never reports would leave the caller waiting for ever.
++static void start_deadline(const std::shared_ptr<ConnState>& state, uint64_t ms) {
++    state->deadline = std::make_unique<async_utils::UvTimer>(state->socket->loop());
++    state->deadline->start([weak = std::weak_ptr<ConnState>(state)] {
++        const auto state = weak.lock();
++        const auto alive = state ? state->alive.lock() : nullptr;
++        if (!alive || !*alive || state->completed) return;
++        state->completed = true;
++        DHT_LOG("  [connect] No result in time — giving up\n");
++        tear_down(state, alive, state->hs_result.success
++            ? ConnectError::HOLEPUNCH_TIMEOUT
++            : ConnectError::PEER_CONNECTION_FAILED);
++    }, ms);
++}
++
++// Dials and what they started hold each other, so they have to end before the
++// sockets do. Otherwise a punch went on for up to 54 s in a destroyed DHT, and
++// its handles stayed open. The callbacks are not called (see destroy()).
++void HyperDHT::abandon_dials() {
++    for (const auto& weak : std::exchange(dials_, {})) {
++        const auto state = weak.lock();
++        if (!state || state->completed) continue;
++        state->completed = true;
++        state->on_done = nullptr;
++        tear_down(state, alive_, ConnectError::DESTROYED);
++    }
++}
++
+ // ---------------------------------------------------------------------------
+ // connect-4 — local half of the noisePayload, shared by EVERY handshake
+ // attempt. JS computes ONE payload for all relay attempts including the
+@@ -656,6 +697,10 @@ void HyperDHT::do_connect(const noise::PubKey& remote_pk,
+         state->raw_stream = raw;
+     }
+ 
++    start_deadline(state, opts.timeout_ms);
++    std::erase_if(dials_, [](const auto& dial) { return dial.expired(); });
++    dials_.push_back(state);
++
+     if (cancel) {
+         *cancel = [weak = std::weak_ptr(state)] {
+             if (const auto pending = weak.lock()) cancel_connect(pending);
+@@ -709,6 +754,87 @@ void HyperDHT::do_connect(const noise::PubKey& remote_pk,
      start_find_peer(state);
  }
  
@@ -416,11 +792,13 @@ index 9905d73..06fee73 100644
 +            if (state->alive.expired() || !hp.success) {
 +                // JS: maybeDestroyEncryptedSocket — hold off if a relay
 +                // pairing is still in flight (relayThrough fallback).
-+                // Use the existing relay-retry status for a local abort,
-+                // including a veto and a double-random NAT classification.
-+                state->complete_error(hp.aborted
-+                    ? ConnectError::HOLEPUNCH_TIMEOUT
-+                    : ConnectError::HOLEPUNCH_FAILED);
++                // `aborted` alone is a local veto.
++                using Failure = holepunch::HolepunchFailure;
++                state->complete_error(
++                    hp.failure == Failure::THROTTLED     ? ConnectError::HOLEPUNCH_BUSY
++                    : hp.failure == Failure::BOTH_RANDOM ? ConnectError::BOTH_NATS_RANDOM
++                    : hp.aborted                         ? ConnectError::HOLEPUNCH_TIMEOUT
++                                                         : ConnectError::HOLEPUNCH_FAILED);
 +                return;
 +            }
 +            ConnectResult result;
@@ -450,13 +828,16 @@ index 9905d73..06fee73 100644
 +        // connect-7 — JS opts.holepunch client veto (connect.js:296-307).
 +        state->holepunch_veto,
 +        // Finding M — beyond-JS Round-1 relay failover.
-+        std::move(hp_fallbacks), &state->cancel_holepunch);
++        std::move(hp_fallbacks), &state->cancel_holepunch,
++        // JS: c.relayToken — one side wants a blind relay.
++        state->relay_through.has_value() ||
++            state->hs_result.remote_payload.relay_through.has_value());
 +}
 +
  // ---------------------------------------------------------------------------
  // on_handshake_success — post-handshake decision tree.
  //
-@@ -890,9 +966,6 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
+@@ -890,9 +1016,6 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
          hp_peer = *hs.server_address;
      }
  
@@ -466,7 +847,7 @@ index 9905d73..06fee73 100644
      // JS uses the OPEN status sent in the handshake, not the NAT classifier.
      // Wait passively for the server to probe us
      // (via rawStream firewall callback). 10s timeout.
-@@ -910,8 +983,8 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
+@@ -910,8 +1033,8 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
      }
  
      // --- §6: localConnection LAN shortcut ------------------
@@ -477,7 +858,7 @@ index 9905d73..06fee73 100644
      //
      // Trigger (connect.js:210,234): `c.lan && relayed &&
      // clientAddress.host === serverAddress.host` where
-@@ -921,9 +994,13 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
+@@ -921,9 +1044,13 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
      //                   (router.js:77; C++ hs.client_address).
      // Same host seen by the same relay for both peers ⇒ same NAT.
      //
@@ -494,7 +875,7 @@ index 9905d73..06fee73 100644
      {
          // JS connect.js:210 — relayed = diffAddress(serverAddress, relayAddress)
          const bool relayed = server_addr_js != state->relay_addr;
-@@ -948,17 +1025,13 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
+@@ -948,17 +1075,13 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
  
                  assert(state->dht && "ConnState::dht must be set");
                  state->dht->ping(lan_addr,
@@ -516,7 +897,7 @@ index 9905d73..06fee73 100644
                              return;
                          }
                          DHT_LOG("  [connect] LAN ping OK — short-circuiting\n");
-@@ -978,78 +1051,14 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
+@@ -978,78 +1101,14 @@ static void on_handshake_success(std::shared_ptr<ConnState> state,
                          }
                          state->take_raw_stream(result);
                          state->complete(0, result);
@@ -597,6 +978,18 @@ index 9905d73..06fee73 100644
  }
  
  // ---------------------------------------------------------------------------
+diff --git a/src/dht.cpp b/src/dht.cpp
+index 0dd7c6d..d877a65 100644
+--- a/src/dht.cpp
++++ b/src/dht.cpp
+@@ -809,6 +809,7 @@ void HyperDHT::destroy(DestroyOptions opts, std::function<void()> on_done) {
+         return;
+     }
+     destroyed_ = true;
++    abandon_dials();
+     *alive_ = false;
+ 
+     // §2: drop strong references to any outstanding background queries
 diff --git a/src/dht_storage.cpp b/src/dht_storage.cpp
 index 4d74b76..6b4b151 100644
 --- a/src/dht_storage.cpp
@@ -615,10 +1008,21 @@ index 4d74b76..6b4b151 100644
      req.internal = true;
      req.to.addr = addr;
 diff --git a/src/ffi_core.cpp b/src/ffi_core.cpp
-index 46dd438..a0deb56 100644
+index 46dd438..93611aa 100644
 --- a/src/ffi_core.cpp
 +++ b/src/ffi_core.cpp
-@@ -118,13 +118,15 @@ hyperdht_t* hyperdht_create(uv_loop_t* loop, const hyperdht_opts_t* opts) {
+@@ -14,6 +14,10 @@ const char* hyperdht_connect_strerror(int error) {
+         case -8: return "cancelled";
+         case HYPERDHT_ERR_SERVER_ERROR:
+             return "server returned a handshake error or an incompatible reply";
++        case HYPERDHT_ERR_HOLEPUNCH_BUSY:
++            return "another holepunch through a random NAT has to end first";
++        case HYPERDHT_ERR_BOTH_NATS_RANDOM:
++            return "both NATs are random, only a relay can connect them";
+         default: return "unknown error";
+     }
+ }
+@@ -118,13 +122,15 @@ hyperdht_t* hyperdht_create(uv_loop_t* loop, const hyperdht_opts_t* opts) {
      hyperdht::DhtOptions cpp_opts;
      if (opts) {
          cpp_opts.port = opts->port;
@@ -635,11 +1039,32 @@ index 46dd438..a0deb56 100644
          }
  
          // Bootstrap precedence: explicit `nodes[]` wins; otherwise
+diff --git a/src/ffi_storage.cpp b/src/ffi_storage.cpp
+index ec93d65..9b69e5f 100644
+--- a/src/ffi_storage.cpp
++++ b/src/ffi_storage.cpp
+@@ -154,6 +154,16 @@ int hyperdht_is_degraded(const hyperdht_t* dht) {
+     return dht->dht->is_degraded() ? 1 : 0;
+ }
+ 
++int hyperdht_nat_type(const hyperdht_t* dht) {
++    if (!dht || !dht->dht) return HYPERDHT_FIREWALL_UNKNOWN;
++    if (dht->dht->remote_address()) return HYPERDHT_FIREWALL_OPEN;
++    // The ring forgets old samples, so it follows a change of network. The
++    // classifier that punches use never does on this socket.
++    const auto& nat = dht->dht->socket().ring_sampler();
++    if (nat.size() < 4 || nat.host().empty()) return HYPERDHT_FIREWALL_UNKNOWN;
++    return nat.port() != 0 ? HYPERDHT_FIREWALL_CONSISTENT : HYPERDHT_FIREWALL_RANDOM;
++}
++
+ int hyperdht_is_persistent(const hyperdht_t* dht) {
+     if (!dht || !dht->dht) return 0;
+     return dht->dht->is_persistent() ? 1 : 0;
 diff --git a/src/ffi_stream.cpp b/src/ffi_stream.cpp
-index 66b707e..d4d8c66 100644
+index 66b707e..2da8a3e 100644
 --- a/src/ffi_stream.cpp
 +++ b/src/ffi_stream.cpp
-@@ -239,6 +239,11 @@ void hyperdht_stream_close(hyperdht_stream_t* stream) {
+@@ -239,11 +239,38 @@ void hyperdht_stream_close(hyperdht_stream_t* stream) {
      stream->duplex->end();
  }
  
@@ -651,11 +1076,52 @@ index 66b707e..d4d8c66 100644
  int hyperdht_stream_is_open(const hyperdht_stream_t* stream) {
      if (!stream || !stream->duplex) return 0;
      return stream->duplex->is_connected() ? 1 : 0;
+ }
+ 
++int hyperdht_stream_stats(const hyperdht_stream_t* stream,
++                          hyperdht_stream_stats_t* out) {
++    if (!stream || !out || stream->closed || !stream->duplex ||
++        stream->duplex->is_destroyed()) return -1;
++    const udx_stream_t& raw = *stream->raw;
++    const auto* upgrade = static_cast<const hyperdht::relay_upgrade::UpgradeContext*>(
++        stream->duplex->upgrade_ctx());
++    *out = {};
++    out->rtt_ms = raw.srtt;
++    out->min_rtt_ms = raw.bbr.min_rtt_ms == UINT32_MAX ? 0 : raw.bbr.min_rtt_ms;
++    out->cwnd_bytes = raw.cwnd * (raw.mtu - (raw.remote_addr.ss_family == AF_INET6
++        ? UDX_IPV6_HEADER_SIZE : UDX_IPV4_HEADER_SIZE));
++    out->send_window_bytes = raw.send_rwnd;
++    out->mtu = raw.mtu;
++    out->packets_sent = raw.packets_tx;
++    out->packets_resent = raw.dropped_sacks;  // See cmake/HardenUdx.cmake.
++    out->bytes_sent = raw.bytes_tx;
++    out->bytes_received = raw.bytes_rx;
++    out->relayed = upgrade && !upgrade->is_direct() ? 1 : 0;
++    return 0;
++}
++
+ int hyperdht_stream_set_on_udp_message(hyperdht_stream_t* stream,
+                                         hyperdht_udp_msg_cb cb,
+                                         void* userdata) {
 diff --git a/src/holepunch.cpp b/src/holepunch.cpp
-index 69dd433..fc7fe40 100644
+index 69dd433..32a6ec7 100644
 --- a/src/holepunch.cpp
 +++ b/src/holepunch.cpp
-@@ -782,11 +782,22 @@ void Holepuncher::destroy() {
+@@ -500,6 +500,13 @@ bool Holepuncher::punch() {
+     return false;
+ }
+ 
++bool Holepuncher::is_throttled() const {
++    return stats_ && !punching_ && !connected_ &&
++           (local_firewall_ >= peer_connect::FIREWALL_RANDOM ||
++            remote_firewall_ >= peer_connect::FIREWALL_RANDOM) &&
++           !stats_->can_random_punch(uv_now(loop_));
++}
++
+ void Holepuncher::stop() {
+     punching_ = false;
+     if (punch_timer_ && !uv_is_closing(reinterpret_cast<uv_handle_t*>(punch_timer_))) {
+@@ -782,11 +789,22 @@ void Holepuncher::destroy() {
  
      // Break circular refs AFTER abort fires: these closures capture
      // PunchState shared_ptr, and PunchState owns us → cycle.
@@ -679,7 +1145,7 @@ index 69dd433..fc7fe40 100644
  }
  
  // ---------------------------------------------------------------------------
-@@ -1513,7 +1524,7 @@ HolepunchMessage decode_holepunch_msg(const uint8_t* data, size_t len) {
+@@ -1513,7 +1531,7 @@ HolepunchMessage decode_holepunch_msg(const uint8_t* data, size_t len) {
  
  namespace {
  
@@ -688,7 +1154,32 @@ index 69dd433..fc7fe40 100644
      std::shared_ptr<SecurePayload> secure;
      std::shared_ptr<Holepuncher> puncher;
      std::shared_ptr<PoolSocket> pool;  // JS: dht._socketPool.acquire()
-@@ -1554,6 +1565,9 @@ struct PunchState {
+@@ -1548,12 +1566,34 @@ struct PunchState {
+     // round2_fn → state capture cycle.
+     std::shared_ptr<std::function<void()>> round2_fn;
+     int trylater_retries = 0;
++    uint64_t trylater_wait = 10000;
++    bool wait_for_turn = false;
+     // connect-7 — client-side opts.holepunch veto (JS connect.js:296-307).
+     HolepunchVetoFn veto;
+ 
++    // JS tryLater (connect.js:713-716): the punching round again after a
++    // jittered pause. False once that happened often enough: a side that is
++    // always busy must not keep us for ever.
++    bool try_later() {
++        constexpr int MAX_TRYLATER_RETRIES = 3;
++        if (trylater_retries >= MAX_TRYLATER_RETRIES || !round2_fn) return false;
++        trylater_retries++;
++        const uint64_t delay = trylater_wait +
++            randombytes_uniform(static_cast<uint32_t>(trylater_wait) + 1);
++        DHT_LOG("  [hp] Round 2: try later — retry %d in %llums\n",
++                trylater_retries, static_cast<unsigned long long>(delay));
++        sleeper->pause(delay, [self = shared_from_this(), fn = round2_fn]() {
++            if (!self->completed) (*fn)();
++        });
++        return true;
++    }
++
      void complete(const HolepunchResult& result) {
          if (completed) return;
          completed = true;
@@ -698,6 +1189,138 @@ index 69dd433..fc7fe40 100644
  
          // Destroy puncher (stops timer, releases holders, clears callbacks).
          // Don't call close() — destroy() handles cleanup, and close()
+@@ -1669,7 +1709,8 @@ void fail_round1(const std::shared_ptr<PunchState>& state, Round1Ctx ctx) {
+ // C++ diffs from JS:
+ //   - JS schedules an async pipeline of probeRound → roundPunch via
+ //     await. C++ uses a PunchState shared_ptr threaded through nested
+-//     response/timeout lambdas plus an overall 15s timeout timer.
++//     response/timeout lambdas. It has no limit of its own: the dial does
++//     (ConnectOptions::timeout_ms), and cancels it through `cancel_out`.
+ //   - C++ derives `holepunchSecret` here (BLAKE2b(NS_PEER_HOLEPUNCH,
+ //     handshake_hash)). JS computes the same value inside NoiseWrap.final()
+ //     and passes it via `c.payload = new SecurePayload(hs.holepunchSecret)`.
+@@ -1735,7 +1776,8 @@ void holepunch_connect(rpc::RpcSocket& socket,
+                        socket_pool::SocketPool* birthday_pool,
+                        PunchStats* stats, HolepunchVetoFn veto,
+                        std::vector<peer_connect::RelayInfo> fallback_relays,
+-                       std::function<void()>* cancel_out) {
++                       std::function<void()>* cancel_out,
++                       bool wait_for_turn) {
+ 
+     // Derive holepunchSecret from handshake hash
+     // holepunchSecret = BLAKE2b-256(NS_PEER_HOLEPUNCH, key=handshake_hash)
+@@ -1757,6 +1799,8 @@ void holepunch_connect(rpc::RpcSocket& socket,
+     state->on_done = std::move(on_done);
+     state->socket = &socket;
+     state->veto = std::move(veto);
++    state->wait_for_turn = wait_for_turn;
++    if (stats) state->trylater_wait = stats->try_later_wait;
+ 
+     // Create pool socket (JS: dht._socketPool.acquire())
+     // Pass &socket so the pool socket reuses the main RPC's per-peer RTT
+@@ -2068,6 +2112,7 @@ void run_round1(std::shared_ptr<PunchState> state, Round1Ctx ctx) {
+                     DHT_LOG("  [hp] Both sides RANDOM — cannot holepunch\n");
+                     HolepunchResult aborted;
+                     aborted.aborted = true;
++                    aborted.failure = HolepunchFailure::BOTH_RANDOM;
+                     state->complete(aborted);
+                     return;
+                 }
+@@ -2171,6 +2216,17 @@ void run_round1(std::shared_ptr<PunchState> state, Round1Ctx ctx) {
+                                     our_addr]() {
+                     if (state->completed) return;
+ 
++                    // Before the server hears that we punch: it would start
++                    // at once, and alone.
++                    if (state->puncher->is_throttled()) {
++                        DHT_LOG("  [hp] Our random punch has to wait\n");
++                        if (state->wait_for_turn && state->try_later()) return;
++                        HolepunchResult throttled;
++                        throttled.failure = HolepunchFailure::THROTTLED;
++                        state->complete(throttled);
++                        return;
++                    }
++
+                     // JS: c.puncher.nat.freeze() — prevent NAT updates during punch
+                     state->pool->nat_sampler().freeze();
+                     DHT_LOG("  [hp] Our pool address (from relay): %s:%u\n",
+@@ -2276,27 +2332,7 @@ void run_round1(std::shared_ptr<PunchState> state, Round1Ctx ctx) {
+                                         // without a relayToken), so a bounded retry
+                                         // is the more-robust, internally-consistent
+                                         // choice for the symmetric-CGNAT goal.
+-                                        constexpr int MAX_TRYLATER_RETRIES = 3;
+-                                        if (state->trylater_retries <
+-                                                MAX_TRYLATER_RETRIES &&
+-                                            state->round2_fn) {
+-                                            state->trylater_retries++;
+-                                            uint64_t delay =
+-                                                10000 + randombytes_uniform(10000);
+-                                            DHT_LOG("  [hp] Round 2: TRY_LATER — "
+-                                                    "retry %d in %llums\n",
+-                                                    state->trylater_retries,
+-                                                    static_cast<unsigned long long>(
+-                                                        delay));
+-                                            auto fn = state->round2_fn;
+-                                            state->sleeper->pause(delay,
+-                                                [state, fn]() {
+-                                                    if (state->completed) return;
+-                                                    (*fn)();
+-                                                });
+-                                            return;
+-                                        }
+-                                        state->complete({});
++                                        if (!state->try_later()) state->complete({});
+                                         return;
+                                     }
+ 
+@@ -2326,7 +2362,12 @@ void run_round1(std::shared_ptr<PunchState> state, Round1Ctx ctx) {
+                 // Start probing IMMEDIATELY after sending Round 2 — don't wait
+                 // for relay response. JS: roundPunch calls punch() right after
+                 // sending the update.
+-                state->puncher->punch();
++                if (!state->completed && !state->puncher->punch()) {
++                    // JS REMOTE_NOT_HOLEPUNCHABLE (connect.js:707-709). Nothing
++                    // runs now that could end this punch later.
++                    DHT_LOG("  [hp] punch() did not start — failing punch\n");
++                    state->complete({});
++                }
+                 };  // end send_round2 lambda
+ 
+                 // JS: between Round 1 response and Round 2, connect.js calls
+@@ -2357,7 +2398,10 @@ void run_round1(std::shared_ptr<PunchState> state, Round1Ctx ctx) {
+             } else {
+                 auto start = uv_now(state->socket->loop());
+                 auto poll = std::make_shared<std::function<void()>>();
+-                *poll = [state, proceed, start, poll]() mutable {
++                // It holds itself only through the pending pause, which
++                // complete() cancels. Capturing `poll` leaked the PunchState.
++                *poll = [state, proceed, start,
++                         weak = std::weak_ptr(poll)]() mutable {
+                     if (state->completed) return;
+                     bool enough =
+                         state->pool->nat_sampler().sampled() >= MIN_SAMPLES ||
+@@ -2373,7 +2417,8 @@ void run_round1(std::shared_ptr<PunchState> state, Round1Ctx ctx) {
+                         proceed();
+                         return;
+                     }
+-                    state->wait_sampler->pause(100, *poll);
++                    state->wait_sampler->pause(100,
++                        [next = weak.lock()]() { if (next) (*next)(); });
+                 };
+                 (*poll)();
+             }
+diff --git a/src/relay_upgrade.cpp b/src/relay_upgrade.cpp
+index b6120fc..2a57026 100644
+--- a/src/relay_upgrade.cpp
++++ b/src/relay_upgrade.cpp
+@@ -85,6 +85,7 @@ void UpgradeContext::on_socket(udx_socket_t* direct_sock, const struct sockaddr*
+ 
+     UpgradeState st = try_change_remote(stream_, direct_sock, remote_id_, addr,
+                                         &UpgradeContext::on_remote_changed);
++    direct_ = st != UpgradeState::STAY_ON_RELAY;
+     confirm_direct_upgrade(st);
+ }
+ 
 diff --git a/src/rpc.cpp b/src/rpc.cpp
 index facd32b..5c46cf0 100644
 --- a/src/rpc.cpp
@@ -754,7 +1377,7 @@ index 3edd4a0..1a3d6cc 100644
  }
  
 diff --git a/src/server.cpp b/src/server.cpp
-index 9408af5..c1d1683 100644
+index 9408af5..2091637 100644
 --- a/src/server.cpp
 +++ b/src/server.cpp
 @@ -228,12 +228,16 @@ void Server::listen(const noise::Keypair& keypair, OnConnectionCb on_connection)
@@ -844,6 +1467,24 @@ index 9408af5..c1d1683 100644
                  p->send_probe(from);
              }
          });
+@@ -1587,6 +1614,17 @@ void Server::on_peer_holepunch(const std::vector<uint8_t>& value,
+         return;
+     }
+ 
++    // The client comes back after 10 to 20 s, and by then handshake_clear_wait
++    // would have taken the session. JS keeps it only with a relay.
++    if (reply.try_later) {
++        auto tit = session_timers_.find(hp_msg.id);
++        if (tit != session_timers_.end()) {
++            tit->second->start([this, id = hp_msg.id]() {
++                if (!closed_) clear_session(id);
++            }, punch_clear_wait);
++        }
++    }
++
+     // server-2 — JS: server.js:586-599. The reply built above is NOT sent
+     // yet: JS commits the PEER_HOLEPUNCH response only at the very END,
+     // after the holepunch veto (server.js:544-546) and after p.punch()
 diff --git a/test/test_announcer.cpp b/test/test_announcer.cpp
 index 9c4c622..7b72955 100644
 --- a/test/test_announcer.cpp
@@ -870,8 +1511,26 @@ index 9c4c622..7b72955 100644
      EXPECT_TRUE(ctx.stored) << "announce record must be stored on the DHT node";
      EXPECT_TRUE(ctx.relays_empty)
          << "signed announce record must carry relayAddresses: [] "
+diff --git a/test/test_c_api.cpp b/test/test_c_api.cpp
+index 7e8125d..5739cfa 100644
+--- a/test/test_c_api.cpp
++++ b/test/test_c_api.cpp
+@@ -28,9 +28,13 @@ TEST(CAPI, ConnectErrorDescriptions) {
+         {HYPERDHT_ERR_RELAY_FAILED, "blind relay pairing failed"},
+         {HYPERDHT_ERR_CANCELLED, "cancelled"},
+         {HYPERDHT_ERR_SERVER_ERROR, "server returned a handshake error or an incompatible reply"},
++        {HYPERDHT_ERR_HOLEPUNCH_BUSY, "another holepunch through a random NAT has to end first"},
++        {HYPERDHT_ERR_BOTH_NATS_RANDOM, "both NATs are random, only a relay can connect them"},
+     };
+     EXPECT_EQ(HYPERDHT_ERR_CANCELLED, -8);
+     EXPECT_EQ(HYPERDHT_ERR_SERVER_ERROR, -9);
++    EXPECT_EQ(HYPERDHT_ERR_HOLEPUNCH_BUSY, -10);
++    EXPECT_EQ(HYPERDHT_ERR_BOTH_NATS_RANDOM, -11);
+     for (const auto& error : errors) {
+         EXPECT_STREQ(hyperdht_connect_strerror(error.code), error.description);
+     }
 diff --git a/test/test_connect_paths.cpp b/test/test_connect_paths.cpp
-index 00a1fad..a77442e 100644
+index 00a1fad..9871cc7 100644
 --- a/test/test_connect_paths.cpp
 +++ b/test/test_connect_paths.cpp
 @@ -1,5 +1,5 @@
@@ -925,7 +1584,20 @@ index 00a1fad..a77442e 100644
      EXPECT_FALSE(out.payload_received);
      EXPECT_EQ(out.cached_relays, out.discovery_relays);
  }
-@@ -930,19 +933,19 @@ TEST(ConnectLan, LanShortcutIsExclusiveOfHolepunch) {
+@@ -770,11 +773,7 @@ TEST_P(PublicClientPassive, UsesAdvertisedFirewallSnapshot) {
+         EXPECT_EQ(completions, 0);
+         EXPECT_LT(uv_now(&loop) - started, 2000u);
+     }
+-    const int close_rc = uv_loop_close(&loop);
+-    // Active-punch controls retain the existing PunchState cleanup cycle.
+-    if (!advertised_open && close_rc == UV_EBUSY)
+-        fprintf(stderr, "Known active-punch teardown baseline: UV_EBUSY\n");
+-    else EXPECT_EQ(close_rc, 0);
++    EXPECT_EQ(uv_loop_close(&loop), 0);
+ }
+ 
+ INSTANTIATE_TEST_SUITE_P(Snapshots, PublicClientPassive, ::testing::Range(0, 7));
+@@ -930,19 +929,19 @@ TEST(ConnectLan, LanShortcutIsExclusiveOfHolepunch) {
      EXPECT_TRUE(out.connect_result.success);
      EXPECT_EQ(out.connect_result.peer_address.host_string(), "127.0.0.1");
      EXPECT_EQ(out.holepunch_reqs, 0)
@@ -953,6 +1625,573 @@ index 00a1fad..a77442e 100644
  }
  
  // ===========================================================================
+@@ -1623,6 +1622,317 @@ TEST(ConnectPunchAddresses, PunchingRoundGossipsFullSampledSet) {
+     EXPECT_EQ(ports, (std::vector<uint16_t>{1111, 2222}));
+ }
+ 
++// ===========================================================================
++// A dial always ends: a random punch that has to wait, and the overall limit
++// ===========================================================================
++
++namespace {
++
++// connect() through a fake relay to a server with a RANDOM NAT. Seven loopback
++// nodes sample the client's NAT. The server never answers a probe.
++struct RandomServerDial {
++    uv_loop_t loop{};
++    std::unique_ptr<HyperDHT> client;
++    std::vector<std::unique_ptr<rpc::RpcSocket>> nodes;  // [0] is the relay
++    noise::Keypair keypair;
++    std::shared_ptr<holepunch::SecurePayload> secure;
++    std::vector<int> results;
++    int rounds = 0, punching_rounds = 0;
++    bool client_random = false, answer_rounds = true, answer_handshake = true;
++    uint32_t next_error = peer_connect::ERROR_NONE;  // For the first punching round
++
++    RandomServerDial() {
++        EXPECT_EQ(uv_loop_init(&loop), 0);
++        DhtOptions options;
++        options.ephemeral = true;
++        client = std::make_unique<HyperDHT>(&loop, options);
++        EXPECT_EQ(client->bind(), 0);
++        noise::Seed seed{};
++        seed.fill(0x35);
++        keypair = noise::generate_keypair(seed);
++        for (int i = 0; i < 7; i++) {
++            routing::NodeId id{};
++            auto node = std::make_unique<rpc::RpcSocket>(&loop, id);
++            EXPECT_EQ(node->bind(0, "127.0.0.1"), 0);
++            node->set_firewalled(false);
++            auto* raw = node.get();
++            raw->on_request([this, raw, i](const messages::Request& req) { on_request(*raw, i, req); });
++            routing::Node entry;
++            const auto address = Ipv4Address::from_string("127.0.0.1", raw->port());
++            entry.id = rpc::compute_peer_id(address);
++            entry.host = address.host_string();
++            entry.port = address.port;
++            client->socket().table().add(entry);
++            nodes.push_back(std::move(node));
++        }
++    }
++
++    Ipv4Address relay() const { return Ipv4Address::from_string("127.0.0.1", nodes[0]->port()); }
++
++    void on_request(rpc::RpcSocket& node, int index, const messages::Request& req) {
++        messages::Response resp;
++        resp.tid = req.tid;
++        resp.from.addr = req.from.addr;
++        if (req.internal) {
++            if (client_random) resp.from.addr.port = static_cast<uint16_t>(40000 + index);
++            node.udp_send(messages::encode_response(resp), req.from.addr);
++            return;
++        }
++        if (index != 0) return;
++        if (req.command == messages::CMD_FIND_PEER) {
++            dht_messages::PeerRecord record;
++            record.public_key = keypair.public_key;
++            resp.value = dht_messages::encode_peer_record(record);
++        } else if (req.command == messages::CMD_PEER_HANDSHAKE && req.value && answer_handshake) {
++            auto hs = peer_connect::decode_handshake_msg(req.value->data(), req.value->size());
++            const auto& prologue = dht_messages::ns_peer_handshake();
++            noise::NoiseIK responder(false, keypair, prologue.data(), prologue.size());
++            ASSERT_TRUE(responder.recv(hs.noise.data(), hs.noise.size()).has_value());
++            peer_connect::NoisePayload reply;
++            reply.version = 1;
++            reply.firewall = peer_connect::FIREWALL_RANDOM;
++            reply.udx = peer_connect::UdxInfo{1, false, 777, 0};
++            reply.has_secret_stream = true;
++            reply.holepunch = peer_connect::HolepunchInfo{};
++            reply.holepunch->id = 7;
++            const auto server = Ipv4Address::from_string("127.0.0.2", 9999);
++            reply.holepunch->relays.push_back({relay(), server});
++            auto bytes = peer_connect::encode_noise_payload(reply);
++            peer_connect::HandshakeMessage message;
++            message.mode = peer_connect::MODE_REPLY;
++            message.peer_address = server;
++            message.noise = responder.send(bytes.data(), bytes.size());
++            resp.value = peer_connect::encode_handshake_msg(message);
++            std::array<uint8_t, 32> secret{};
++            crypto_generichash(secret.data(), 32, dht_messages::ns_peer_holepunch().data(), 32,
++                               responder.handshake_hash().data(), 64);
++            secure = std::make_shared<holepunch::SecurePayload>(secret);
++        } else if (req.command == messages::CMD_PEER_HOLEPUNCH && req.value && answer_rounds) {
++            resp.value = answer_round(*req.value);
++        } else {
++            return;
++        }
++        node.reply(resp, req.from_server);
++    }
++
++    std::vector<uint8_t> answer_round(const std::vector<uint8_t>& value) {
++        const auto msg = holepunch::decode_holepunch_msg(value.data(), value.size());
++        const auto plain = secure->decrypt(msg.payload.data(), msg.payload.size());
++        EXPECT_TRUE(plain.has_value());
++        if (!plain) return {};
++        const auto round = holepunch::decode_holepunch_payload(plain->data(), plain->size());
++        ++rounds;
++        holepunch::HolepunchPayload reply;
++        reply.firewall = peer_connect::FIREWALL_RANDOM;
++        reply.round = round.round;
++        reply.addresses.push_back(Ipv4Address::from_string("127.0.0.2", 0));
++        reply.token = std::array<uint8_t, 32>{1};
++        if (round.punching) {
++            ++punching_rounds;
++            reply.error = std::exchange(next_error, peer_connect::ERROR_NONE);
++        }
++        const auto bytes = holepunch::encode_holepunch_payload(reply);
++        holepunch::HolepunchMessage out;
++        out.mode = peer_connect::MODE_REPLY;
++        out.id = msg.id;
++        out.payload = secure->encrypt(bytes.data(), bytes.size());
++        return holepunch::encode_holepunch_msg(out);
++    }
++
++    ConnectCancel dial(uint64_t timeout_ms = 90000) {
++        ConnectOptions opts;
++        opts.relay_addresses = {relay()};
++        opts.timeout_ms = timeout_ms;
++        return client->connect_cancellable(keypair.public_key, opts, [this](int error, const ConnectResult& result) {
++            EXPECT_EQ(result.raw_stream, nullptr);
++            results.push_back(error);
++        });
++    }
++
++    bool wait(const std::function<bool()>& done, uint64_t ms) {
++        async_utils::UvTimer tick(&loop);  // An idle loop would sleep past the end.
++        tick.start([] {}, 5, 5);
++        run_until(&loop, done, ms);
++        return done();
++    }
++
++    ~RandomServerDial() {
++        if (!client->is_destroyed()) client->destroy();
++        for (auto& node : nodes) node->close();
++        uv_run(&loop, UV_RUN_DEFAULT);
++        client.reset();
++        nodes.clear();
++        EXPECT_EQ(uv_loop_close(&loop), 0) << "the dial left a handle behind";
++    }
++};
++
++}  // namespace
++
++// It stayed pending for ever: punch() had refused, and nobody looked.
++TEST(ConnectThrottled, WithoutARelayTheDialFailsAtOnce) {
++    RandomServerDial t;
++    t.client->punch_stats().random_punches = 1;  // Another dial's
++    t.dial();
++    ASSERT_TRUE(t.wait([&] { return !t.results.empty(); }, 15000));
++    EXPECT_EQ(t.results, std::vector<int>{ConnectError::HOLEPUNCH_BUSY});
++    EXPECT_GE(t.rounds, 1);
++    EXPECT_EQ(t.punching_rounds, 0) << "the server would punch alone";
++    EXPECT_EQ(t.client->punch_stats().random_punches, 1);
++    t.client->punch_stats().random_punches = 0;
++    const auto cancel = t.dial();  // Its turn now
++    EXPECT_TRUE(t.wait([&] { return t.punching_rounds == 1; }, 5000));
++    EXPECT_EQ(t.client->punch_stats().random_punches, 1);
++    cancel();
++    t.wait([&] { return t.results.size() == 2; }, 1000);
++}
++
++// The same while the last random punch is less than random_punch_interval ago.
++TEST(ConnectThrottled, TheIntervalCountsToo) {
++    RandomServerDial t;
++    uv_update_time(&t.loop);
++    t.client->punch_stats().last_random_punch = uv_now(&t.loop);
++    t.dial();
++    ASSERT_TRUE(t.wait([&] { return !t.results.empty(); }, 15000));
++    EXPECT_EQ(t.results, std::vector<int>{ConnectError::HOLEPUNCH_BUSY});
++}
++
++// With a relay both sides keep the session, and the punch waits as in JS.
++TEST(ConnectThrottled, WithARelayThePunchWaitsForItsTurn) {
++    for (const bool gets_its_turn : {true, false}) {
++        RandomServerDial t;
++        auto& stats = t.client->punch_stats();
++        stats.try_later_wait = 100;
++        stats.random_punches = 1;
++        peer_connect::HandshakeResult hs;
++        hs.success = true;
++        hs.handshake_hash.fill(0x77);
++        hs.remote_public_key = t.keypair.public_key;
++        std::array<uint8_t, 32> secret{};
++        crypto_generichash(secret.data(), 32, dht_messages::ns_peer_holepunch().data(), 32,
++                           hs.handshake_hash.data(), 64);
++        t.secure = std::make_shared<holepunch::SecurePayload>(secret);
++        std::vector<holepunch::HolepunchResult> ended;
++        std::function<void()> cancel;
++        holepunch::holepunch_connect(
++            t.client->socket(), hs, t.relay(), Ipv4Address::from_string("127.0.0.2", 9999), 7,
++            peer_connect::FIREWALL_UNKNOWN, {},
++            [&](const holepunch::HolepunchResult& r) { ended.push_back(r); },
++            /*fast_open=*/false, nullptr, nullptr, nullptr, &stats, nullptr, {}, &cancel,
++            /*wait_for_turn=*/true);
++        async_utils::UvTimer other(&t.loop);
++        if (gets_its_turn) {
++            ASSERT_TRUE(t.wait([&] { return t.rounds > 0; }, 5000));
++            other.start([&] { stats.random_punches = 0; }, 700);
++            ASSERT_TRUE(t.wait([&] { return t.punching_rounds > 0; }, 5000));
++            EXPECT_EQ(stats.random_punches, 1);
++            EXPECT_TRUE(ended.empty());
++            cancel();
++            cancel();
++        } else {
++            ASSERT_TRUE(t.wait([&] { return !ended.empty(); }, 10000)) << "waits for ever";
++            EXPECT_EQ(ended[0].failure, holepunch::HolepunchFailure::THROTTLED);
++            EXPECT_EQ(t.punching_rounds, 0);
++            stats.random_punches = 0;
++        }
++        EXPECT_EQ(ended.size(), 1u);
++        EXPECT_EQ(stats.random_punches, 0);
++    }
++}
++
++// The server has to wait: its TRY_LATER leads to another punching round.
++TEST(ConnectThrottled, TheServersTryLaterIsTriedAgain) {
++    RandomServerDial t;
++    t.client->punch_stats().try_later_wait = 100;
++    t.next_error = peer_connect::ERROR_TRY_LATER;
++    const auto cancel = t.dial();
++    ASSERT_TRUE(t.wait([&] { return t.punching_rounds == 2; }, 10000));
++    EXPECT_TRUE(t.results.empty());
++    cancel();
++    ASSERT_TRUE(t.wait([&] { return !t.results.empty(); }, 1000));
++    EXPECT_EQ(t.results, std::vector<int>{ConnectError::DESTROYED});
++    EXPECT_EQ(t.client->punch_stats().random_punches, 0) << "a cancelled dial went on punching";
++}
++
++// Another error than a failed punch: trying again cannot help.
++TEST(ConnectBothNatsRandom, HasAnErrorOfItsOwn) {
++    RandomServerDial t;
++    t.client_random = true;
++    hyperdht_s handle{std::move(t.client)};
++    int error = 0;
++    hyperdht_connect_opts_t opts;
++    hyperdht_connect_opts_default(&opts);
++    handle.dht->cache_relay_addresses(t.keypair.public_key, {t.relay()});
++    ASSERT_EQ(hyperdht_connect_ex(&handle, t.keypair.public_key.data(), &opts,
++        [](int e, const hyperdht_connection_t*, void* data) { *static_cast<int*>(data) = e; }, &error), 0);
++    EXPECT_TRUE(t.wait([&] { return error != 0; }, 15000));
++    t.client = std::move(handle.dht);
++    EXPECT_EQ(error, HYPERDHT_ERR_BOTH_NATS_RANDOM);
++    EXPECT_EQ(t.punching_rounds, 0);
++}
++
++// The limit ends a dial in every stage: discovery, handshake, round 1, punch.
++class ConnectDeadline : public ::testing::TestWithParam<int> {};
++
++TEST_P(ConnectDeadline, EndsTheDialOnce) {
++    const int stage = GetParam();
++    RandomServerDial t;
++    if (stage == 0) t.nodes[0]->on_request(nullptr);
++    t.answer_handshake = stage > 1;
++    t.answer_rounds = stage > 2;
++    const auto started = uv_hrtime();
++    const auto cancel = t.dial(stage == 3 ? 2500 : 600);
++    ASSERT_TRUE(t.wait([&] { return !t.results.empty(); }, 10000));
++    const auto took = (uv_hrtime() - started) / 1000000;
++    EXPECT_EQ(t.results, std::vector<int>{stage > 1 ? ConnectError::HOLEPUNCH_TIMEOUT
++                                                    : ConnectError::PEER_CONNECTION_FAILED});
++    EXPECT_GE(took, stage == 3 ? 2400u : 500u);
++    EXPECT_LT(took, stage == 3 ? 4000u : 2000u);
++    EXPECT_EQ(t.punching_rounds, stage == 3 ? 1 : 0);
++    EXPECT_EQ(t.client->punch_stats().random_punches, 0) << "the punch still runs";
++    cancel();
++    t.wait([] { return false; }, 1500);  // Whatever was under way comes in now.
++    EXPECT_EQ(t.results.size(), 1u);
++}
++
++INSTANTIATE_TEST_SUITE_P(Stages, ConnectDeadline, ::testing::Range(0, 4));
++
++// A cancel, the limit and the end of the DHT in the same turn of the loop.
++TEST(ConnectDeadlineRace, CancelAndDestroyBesideTheLimit) {
++    for (const int order : {0, 1, 2}) {
++        RandomServerDial t;
++        const auto cancel = t.dial(200);
++        t.wait([] { return false; }, 100);
++        if (order == 0) cancel();
++        uv_sleep(200);  // Both timers are due now.
++        if (order == 1) cancel();
++        if (order == 2) t.client->destroy();
++        t.wait([] { return false; }, 500);
++        if (order == 2) {
++            EXPECT_TRUE(t.results.empty());
++        } else {
++            ASSERT_EQ(t.results.size(), 1u);
++            EXPECT_TRUE(t.results[0] == ConnectError::DESTROYED ||
++                        t.results[0] == ConnectError::PEER_CONNECTION_FAILED);
++        }
++        cancel();
++    }
++}
++
++// A punch used to go on for up to 54 s in a destroyed DHT, and to leave its
++// handles open (the fixture checks that at its end).
++TEST(ConnectDeadlineRace, DestroyEndsARunningPunch) {
++    RandomServerDial t;
++    t.dial();
++    ASSERT_TRUE(t.wait([&] { return t.client->punch_stats().random_punches == 1; }, 10000));
++    const auto started = uv_hrtime();
++    t.client->destroy();
++    EXPECT_EQ(t.client->punch_stats().random_punches, 0);
++    for (auto& node : t.nodes) node->close();
++    uv_run(&t.loop, UV_RUN_DEFAULT);
++    EXPECT_LT((uv_hrtime() - started) / 1000000, 3000u);
++    EXPECT_TRUE(t.results.empty());
++}
++
+ // ---------------------------------------------------------------------------
+ // ConnectError::name — the library's strerror().
+ //
+@@ -1642,6 +1952,10 @@ TEST(ConnectErrorName, EveryCodeMapsToItsOwnName) {
+     EXPECT_STREQ(name(HOLEPUNCH_TIMEOUT),      "HOLEPUNCH_TIMEOUT");
+     EXPECT_STREQ(name(RELAY_FAILED),           "RELAY_FAILED");
+     EXPECT_STREQ(name(SERVER_ERROR),           "SERVER_ERROR");
++    EXPECT_STREQ(name(HOLEPUNCH_BUSY),         "HOLEPUNCH_BUSY");
++    EXPECT_STREQ(name(BOTH_NATS_RANDOM),       "BOTH_NATS_RANDOM");
++    EXPECT_EQ(HOLEPUNCH_BUSY, HYPERDHT_ERR_HOLEPUNCH_BUSY);
++    EXPECT_EQ(BOTH_NATS_RANDOM, HYPERDHT_ERR_BOTH_NATS_RANDOM);
+ }
+ 
+ TEST(ConnectErrorName, UnknownCodesDoNotReturnNull) {
+diff --git a/test/test_diagnostics.cpp b/test/test_diagnostics.cpp
+new file mode 100644
+index 0000000..c01d3a9
+--- /dev/null
++++ b/test/test_diagnostics.cpp
+@@ -0,0 +1,232 @@
++// What the C API tells about a connection: hyperdht_stream_stats and hyperdht_nat_type.
++
++#include <gtest/gtest.h>
++
++#include <cstring>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "../src/ffi_internal.hpp"
++#include "hyperdht/relay_upgrade.hpp"
++
++namespace {
++
++using hyperdht::relay_upgrade::UpgradeContext;
++
++// Two nodes on loopback and one stream between them, with made-up keys.
++struct Pair {
++    struct Side {
++        hyperdht_t* dht = nullptr;
++        hyperdht_stream_t* stream = nullptr;
++        bool open = false;
++        size_t received = 0;
++        int closed = 0;
++        int stats_in_close = 0;
++    };
++    uv_loop_t loop{};
++    Side a, b;
++
++    Pair() {
++        EXPECT_EQ(uv_loop_init(&loop), 0);
++        for (Side* side : {&a, &b}) {
++            hyperdht_opts_t opts;
++            hyperdht_opts_default(&opts);
++            opts.host = "127.0.0.1";
++            side->dht = hyperdht_create(&loop, &opts);
++            EXPECT_EQ(hyperdht_bind(side->dht, 0), 0);
++        }
++    }
++
++    void open(Side& side, const Side& to, std::shared_ptr<void> upgrade = nullptr) {
++        const bool first = &side == &a;
++        hyperdht_connection_t conn{};
++        std::memset(conn.tx_key, first ? 1 : 2, 32);
++        std::memset(conn.rx_key, first ? 2 : 1, 32);
++        conn.local_udx_id = first ? 11 : 22;
++        conn.remote_udx_id = first ? 22 : 11;
++        std::strcpy(conn.peer_host, "127.0.0.1");
++        conn.peer_port = hyperdht_port(to.dht);
++        conn.is_initiator = first;
++        if (upgrade) conn._internal = new FfiConnExtra{nullptr, std::move(upgrade)};
++        side.stream = hyperdht_stream_open(side.dht, &conn,
++            [](void* s) { static_cast<Side*>(s)->open = true; },
++            [](const uint8_t*, size_t n, void* s) { static_cast<Side*>(s)->received += n; },
++            [](void* data) {
++                auto& s = *static_cast<Side*>(data);
++                ++s.closed;
++                hyperdht_stream_stats_t stats;
++                s.stats_in_close = hyperdht_stream_stats(s.stream, &stats);
++                s.stream = nullptr;
++            }, &side);
++        ASSERT_NE(side.stream, nullptr);
++    }
++
++    template <class Done> bool wait(Done done, uint64_t ms = 20000) {
++        const uint64_t end = uv_hrtime() + ms * 1000000;
++        while (!done() && uv_hrtime() < end) uv_run(&loop, UV_RUN_ONCE);
++        return done();
++    }
++
++    ~Pair() {
++        for (Side* side : {&a, &b}) {
++            if (side->stream) hyperdht_stream_destroy(side->stream);
++            hyperdht_destroy(side->dht, nullptr, nullptr);
++        }
++        uv_run(&loop, UV_RUN_DEFAULT);
++        hyperdht_free(a.dht);
++        hyperdht_free(b.dht);
++        EXPECT_EQ(uv_loop_close(&loop), 0);
++    }
++};
++
++}  // namespace
++
++TEST(StreamStats, CountsATransferWithLosses) {
++    Pair p;
++    p.open(p.a, p.b);
++    p.open(p.b, p.a);
++    hyperdht_stream_stats_t s;
++    ASSERT_EQ(hyperdht_stream_stats(p.a.stream, &s), 0);
++    EXPECT_EQ(s.min_rtt_ms, 0u) << "nothing measured yet, and not 2^32 - 1";
++    ASSERT_TRUE(p.wait([&] { return p.a.open && p.b.open; }));
++    p.a.stream->raw->udx->debug_flags |= UDX_DEBUG_FORCE_DROP_DATA;  // Every third packet, twice at most
++    const std::vector<uint8_t> chunk(64 * 1024, 7);
++    constexpr size_t kSize = 2 * 1024 * 1024;
++    for (size_t sent = 0; sent < kSize; sent += chunk.size())
++        ASSERT_GE(hyperdht_stream_write(p.a.stream, chunk.data(), chunk.size()), 0);
++    ASSERT_TRUE(p.wait([&] { return p.b.received >= kSize; }, 60000));
++
++    ASSERT_EQ(hyperdht_stream_stats(p.a.stream, &s), 0);
++    EXPECT_GE(s.mtu, 1200u);
++    EXPECT_GE(s.cwnd_bytes, 4 * (s.mtu - UDX_IPV4_HEADER_SIZE));
++    EXPECT_EQ(s.send_window_bytes, 4u * 1024 * 1024);
++    EXPECT_GE(s.min_rtt_ms, 1u);
++    EXPECT_GT(s.packets_resent, 100u);
++    EXPECT_GT(s.packets_sent, kSize / s.mtu + s.packets_resent);
++    EXPECT_GT(s.bytes_sent, kSize);
++    EXPECT_GT(s.bytes_received, 0u);
++    EXPECT_LT(s.bytes_received, s.bytes_sent);
++    EXPECT_EQ(s.relayed, 0);
++    hyperdht_stream_stats_t other;
++    ASSERT_EQ(hyperdht_stream_stats(p.b.stream, &other), 0);
++    EXPECT_GE(other.bytes_received, kSize);
++
++    // libudx's own count wraps at 65536.
++    auto* raw = p.a.stream->raw;
++    EXPECT_EQ(s.packets_resent, raw->retransmit_count);
++    raw->retransmit_count = UINT16_MAX;
++    raw->dropped_sacks = UINT16_MAX;
++    const size_t before = p.b.received;
++    for (size_t sent = 0; sent < kSize; sent += chunk.size())
++        ASSERT_GE(hyperdht_stream_write(p.a.stream, chunk.data(), chunk.size()), 0);
++    ASSERT_TRUE(p.wait([&] { return p.b.received >= before + kSize; }, 60000));
++    ASSERT_EQ(hyperdht_stream_stats(p.a.stream, &s), 0);
++    EXPECT_GT(s.packets_resent, 65635u);
++    EXPECT_LT(raw->retransmit_count, UINT16_MAX);
++}
++
++// The system refuses packets for a moment, as without a network. They have to be sent again after it.
++TEST(StreamSend, GoesOnAfterTheSystemRefusedPackets) {
++    Pair p;
++    p.open(p.a, p.b);
++    p.open(p.b, p.a);
++    ASSERT_TRUE(p.wait([&] { return p.a.open && p.b.open; }));
++    auto* raw = p.a.stream->raw;
++    const sockaddr_storage good = raw->remote_addr;
++    reinterpret_cast<sockaddr_in*>(&raw->remote_addr)->sin_addr.s_addr = INADDR_BROADCAST;  // Refused without SO_BROADCAST
++    const std::vector<uint8_t> chunk(64 * 1024, 7);
++    for (int i = 0; i < 4; ++i) ASSERT_GE(hyperdht_stream_write(p.a.stream, chunk.data(), chunk.size()), 0);
++    const uint64_t refused = uv_hrtime() + 50'000'000;
++    ASSERT_TRUE(p.wait([&] { return uv_hrtime() > refused; }));
++    ASSERT_GT(raw->inflight, 0u);
++    EXPECT_EQ(p.b.received, 0u);
++    raw->remote_addr = good;
++    for (uint32_t seq = raw->remote_acked; seq != raw->seq; ++seq)
++        if (auto* value = raw->outgoing.values[seq & raw->outgoing.mask]) reinterpret_cast<udx_packet_t*>(value)->remote_addr = good;
++    EXPECT_TRUE(p.wait([&] { return p.b.received >= 4 * chunk.size(); }, 5000));
++}
++
++TEST(StreamSend, FindsTheLargestPacketOfThePath) {
++    for (const bool dropped : {false, true}) {
++        Pair p;
++        p.open(p.a, p.b);
++        p.open(p.b, p.a);
++        ASSERT_TRUE(p.wait([&] { return p.a.open && p.b.open; }));
++        if (dropped) p.a.stream->raw->udx->debug_flags |= UDX_DEBUG_FORCE_DROP_PROBES;
++        const std::vector<uint8_t> chunk(64 * 1024, 7);
++        for (int i = 0; i < 64; ++i) ASSERT_GE(hyperdht_stream_write(p.a.stream, chunk.data(), chunk.size()), 0);
++        ASSERT_TRUE(p.wait([&] { return p.b.received >= 64 * chunk.size(); }));
++        hyperdht_stream_stats_t s;
++        ASSERT_EQ(hyperdht_stream_stats(p.a.stream, &s), 0);
++        if (dropped) EXPECT_EQ(s.mtu, 1200u);
++        else EXPECT_GT(s.mtu, 1200u);
++    }
++}
++
++TEST(StreamStats, AreGoneWithTheStream) {
++    hyperdht_stream_stats_t s;
++    std::memset(&s, 0xAB, sizeof(s));
++    EXPECT_LT(hyperdht_stream_stats(nullptr, &s), 0);
++    EXPECT_EQ(s.rtt_ms, 0xABABABABu);
++    Pair p;
++    p.open(p.a, p.b);
++    p.open(p.b, p.a);
++    EXPECT_LT(hyperdht_stream_stats(p.a.stream, nullptr), 0);
++    ASSERT_TRUE(p.wait([&] { return p.a.open && p.b.open; }));
++    hyperdht_stream_destroy(p.a.stream);
++    ASSERT_TRUE(p.wait([&] { return p.a.closed && p.b.closed; }));
++    EXPECT_LT(p.a.stats_in_close, 0);
++    EXPECT_LT(p.b.stats_in_close, 0);
++}
++
++TEST(StreamStats, TellARelayedStreamFromADirectOne) {
++    Pair p;
++    auto* socket = p.a.dht->dht->socket().socket_handle();
++    auto* other = p.a.dht->dht->socket().client_socket_handle();
++    // The context needs the stream, and hyperdht_stream_open makes it: as connect() does.
++    auto* raw = new udx_stream_t{};
++    ASSERT_EQ(udx_stream_init(p.a.dht->dht->socket().udx_handle(), raw, 11,
++        [](udx_stream_t*, int) {}, [](udx_stream_t* s) { delete s; }), 0);
++    auto upgrade = std::make_shared<UpgradeContext>(raw, 22, socket);
++    hyperdht_connection_t conn{};
++    conn.local_udx_id = 11;
++    conn.remote_udx_id = 22;
++    std::strcpy(conn.peer_host, "127.0.0.1");
++    conn.peer_port = hyperdht_port(p.b.dht);
++    conn.is_initiator = 1;
++    conn.raw_stream = raw;
++    conn._internal = new FfiConnExtra{nullptr, upgrade};
++    p.a.stream = hyperdht_stream_open(p.a.dht, &conn, nullptr, nullptr, nullptr, nullptr);
++    ASSERT_NE(p.a.stream, nullptr);
++    hyperdht_stream_stats_t s;
++    ASSERT_EQ(hyperdht_stream_stats(p.a.stream, &s), 0);
++    EXPECT_EQ(s.relayed, 1);
++    sockaddr_in direct{};
++    uv_ip4_addr("127.0.0.1", 9, &direct);
++    upgrade->on_socket(other, reinterpret_cast<const sockaddr*>(&direct));
++    ASSERT_EQ(hyperdht_stream_stats(p.a.stream, &s), 0);
++    EXPECT_EQ(s.relayed, 0);
++}
++
++TEST(NatType, FollowsWhatTheDhtSees) {
++    EXPECT_EQ(hyperdht_nat_type(nullptr), HYPERDHT_FIREWALL_UNKNOWN);
++    Pair p;
++    auto& socket = p.a.dht->dht->socket();
++    auto& seen = socket.ring_sampler();
++    const auto type = [&] { return hyperdht_nat_type(p.a.dht); };
++    EXPECT_EQ(type(), HYPERDHT_FIREWALL_UNKNOWN);
++    for (int i = 0; i < 3; ++i) seen.add("198.51.100.7", 5000);
++    EXPECT_EQ(type(), HYPERDHT_FIREWALL_UNKNOWN) << "three answers are too few";
++    seen.add("198.51.100.7", 5000);
++    EXPECT_EQ(type(), HYPERDHT_FIREWALL_CONSISTENT);
++
++    // Another network: the same answer must not stay for ever.
++    for (int i = 0; i < 16; ++i) seen.add("203.0.113.9", static_cast<uint16_t>(6000 + i));
++    EXPECT_EQ(type(), HYPERDHT_FIREWALL_RANDOM);
++
++    for (int i = 0; i < 16; ++i) seen.add("203.0.113.9", hyperdht_port(p.a.dht));
++    EXPECT_EQ(type(), HYPERDHT_FIREWALL_CONSISTENT);
++    socket.set_firewalled(false);
++    EXPECT_EQ(type(), HYPERDHT_FIREWALL_OPEN);
++}
 diff --git a/test/test_holepunch.cpp b/test/test_holepunch.cpp
 index a3f7386..339c380 100644
 --- a/test/test_holepunch.cpp
@@ -1158,6 +2397,73 @@ index 6eabeae..a94e99d 100644
 +
 +TEST(SecretStreamDuplex, DestroyInsideOnConnect) { destroy_inside_callback(true); }
 +TEST(SecretStreamDuplex, DestroyInsideOnMessage) { destroy_inside_callback(false); }
+diff --git a/test/test_server.cpp b/test/test_server.cpp
+index 1c75b0c..04735ca 100644
+--- a/test/test_server.cpp
++++ b/test/test_server.cpp
+@@ -937,9 +937,10 @@ HolepunchHarness make_holepunch_harness(router::Router& router,
+ // (router.js:221), so model the relay hop: req.from = the relay node,
+ // msg.peer_address = the client as the relay observed it.
+ messages::Request make_holepunch_request(const HolepunchHarness& h,
+-                                         const compact::Ipv4Address& to_addr) {
++                                         const compact::Ipv4Address& to_addr,
++                                         uint32_t firewall = peer_connect::FIREWALL_CONSISTENT) {
+     holepunch::HolepunchPayload hp;
+-    hp.firewall = peer_connect::FIREWALL_CONSISTENT;
++    hp.firewall = firewall;
+     hp.round = 1;
+     hp.punching = true;
+     hp.addresses.push_back(
+@@ -1132,6 +1133,49 @@ TEST(Server, HolepunchPunchStartedSendsCommittedReply) {
+     uv_loop_close(&loop);
+ }
+ 
++// A client that was told TRY_LATER comes back 10 to 20 s after that, but its
++// session ended 10 s after the handshake. Nobody answered the second round.
++TEST(Server, TryLaterKeepsTheSession) {
++    uv_loop_t loop;
++    ASSERT_EQ(uv_loop_init(&loop), 0);
++    {
++        HyperDHT dht(&loop);
++        ASSERT_EQ(dht.bind(), 0);
++        router::Router router;
++        Server srv(dht.socket(), router, &dht);
++        srv.handshake_clear_wait = 100;
++        srv.punch_clear_wait = 600;
++        noise::Seed seed{};
++        seed.fill(0x11);
++        const auto keypair = noise::generate_keypair(seed);
++        srv.listen(keypair, [](const ConnectionInfo&) {});
++        auto h = make_holepunch_harness(router, keypair);
++        ASSERT_TRUE(h.client_secure);
++        dht.punch_stats().random_punches = 1;
++        uint32_t error = peer_connect::ERROR_NONE;
++        router.handle_peer_holepunch(
++            make_holepunch_request(h, compact::Ipv4Address::from_string("198.51.100.7", 55555),
++                                   peer_connect::FIREWALL_RANDOM),
++            [](const messages::Response&) {},
++            [&](const messages::Request& relay_req, udx_socket_t*) {
++                error = decrypt_holepunch_reply(h, *relay_req.value).error;
++            });
++        EXPECT_EQ(error, peer_connect::ERROR_TRY_LATER);
++        bool alive_later = false, done = false;
++        async_utils::UvTimer early(&loop), late(&loop);
++        early.start([&] { alive_later = srv.session(h.hp_id) != nullptr; }, 300);
++        late.start([&] { done = true; }, 1000);
++        while (!done) uv_run(&loop, UV_RUN_ONCE);
++        EXPECT_TRUE(alive_later);
++        EXPECT_EQ(srv.session(h.hp_id), nullptr) << "it still has to end some time";
++        dht.punch_stats().random_punches = 0;
++        srv.close();
++        dht.destroy();
++        uv_run(&loop, UV_RUN_DEFAULT);
++    }
++    uv_loop_close(&loop);
++}
++
+ TEST(Server, DoubleListenNoop) {
+     uv_loop_t loop;
+     uv_loop_init(&loop);
 diff --git a/test/test_server_punch_socket.cpp b/test/test_server_punch_socket.cpp
 index 6dd5ec9..fb41d95 100644
 --- a/test/test_server_punch_socket.cpp
@@ -1240,3 +2546,131 @@ index 6dd5ec9..fb41d95 100644
  // (b) A round that lands before NAT sampling concludes is parked, answered
  //     once it does, and the answer carries the PUNCH socket's classification
  //     — JS server.js:519 `await p.analyze(false)`.
+diff --git a/test/test_udx.cpp b/test/test_udx.cpp
+index d9d9458..9b0f064 100644
+--- a/test/test_udx.cpp
++++ b/test/test_udx.cpp
+@@ -4,6 +4,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <string>
++#include <vector>
+ 
+ #include "hyperdht/udx.hpp"
+ #include "hyperdht/rpc.hpp"
+@@ -180,6 +181,64 @@ TEST(UdxClose, UdxTeardownCancelsPoolRetriesBeforeFreeingSocket) {
+     EXPECT_EQ(uv_loop_close(&loop), 0);
+ }
+ 
++// A callback that blocks the loop leaves libuv's clock behind. An ack that waited
++// meanwhile was read in the same turn, so it measured a delay of 0 ms and kept BBR
++// at 4 packets for 10 s.
++TEST(UdxClock, AckReadAfterABlockingCallbackMeasuresRealTime) {
++    uv_loop_t loop;
++    ASSERT_EQ(uv_loop_init(&loop), 0);
++    Udx udx(&loop);
++    struct Ctx {
++        UdxSocket here, there;
++        udx_stream_t stream{};
++        sockaddr_in here_addr{}, there_addr{};
++        std::vector<char> data;
++        udx_stream_write_t* write;
++        bool sent = false;
++        explicit Ctx(Udx& u) : here(u), there(u) {}
++    } ctx(udx);
++    auto any = loopback_addr(0);
++    ASSERT_EQ(ctx.here.bind(reinterpret_cast<const sockaddr*>(&any)), 0);
++    ASSERT_EQ(ctx.there.bind(reinterpret_cast<const sockaddr*>(&any)), 0);
++    ctx.here_addr = get_bound_addr(ctx.here);
++    ctx.there_addr = get_bound_addr(ctx.there);
++    ASSERT_EQ(udx_stream_init(udx.handle(), &ctx.stream, 1, nullptr, nullptr), 0);
++    ASSERT_EQ(udx_stream_connect(&ctx.stream, ctx.here.handle(), 2,
++        reinterpret_cast<const sockaddr*>(&ctx.there_addr)), 0);
++    ctx.data.resize(ctx.stream.pkt_capacity);  // A full packet leaves at once.
++    ctx.write = static_cast<udx_stream_write_t*>(
++        calloc(1, static_cast<size_t>(udx_stream_write_sizeof(1))));
++    ctx.here.handle()->data = &ctx;
++    ctx.here.recv_start([](udx_socket_t* socket, ssize_t, const uv_buf_t*, const sockaddr*) {
++        auto& c = *static_cast<Ctx*>(socket->data);
++        if (c.sent) return;
++        c.sent = true;
++        uv_buf_t data = uv_buf_init(c.data.data(), static_cast<unsigned>(c.data.size()));
++        EXPECT_GE(udx_stream_write(c.write, &c.stream, &data, 1, nullptr), 0);
++        uv_sleep(50);
++        uint32_t ack[5] = {UDX_MAGIC_BYTE | UDX_VERSION << 8, 1, 1 << 20, 0, 1};  // Little-endian
++        uv_buf_t reply = uv_buf_init(reinterpret_cast<char*>(ack), sizeof(ack));
++        EXPECT_EQ(uv_udp_try_send(&c.there.handle()->uv_udp, &reply, 1,
++            reinterpret_cast<const sockaddr*>(&c.here_addr)), static_cast<int>(sizeof(ack)));
++    });
++    char go[] = "go";
++    uv_buf_t hello = uv_buf_init(go, 2);
++    ASSERT_EQ(uv_udp_try_send(&ctx.there.handle()->uv_udp, &hello, 1,
++        reinterpret_cast<const sockaddr*>(&ctx.here_addr)), 2);
++    const uint64_t started = uv_hrtime();
++    while ((!ctx.sent || ctx.stream.remote_acked != ctx.stream.seq) &&
++           uv_hrtime() - started < 5'000'000'000) uv_run(&loop, UV_RUN_NOWAIT);
++    EXPECT_EQ(ctx.stream.remote_acked, 1u);
++    EXPECT_GE(ctx.stream.srtt, 40u);
++    EXPECT_GE(ctx.stream.bbr.min_rtt_ms, 40u);
++    udx_stream_destroy(&ctx.stream);
++    ctx.here.close();
++    ctx.there.close();
++    uv_run(&loop, UV_RUN_DEFAULT);
++    free(ctx.write);
++    EXPECT_EQ(uv_loop_close(&loop), 0);
++}
++
+ // ---------------------------------------------------------------------------
+ // Loopback stream test — context and callbacks
+ // ---------------------------------------------------------------------------
+diff --git a/wrappers/kotlin/src/main/kotlin/com/hyperdht/Types.kt b/wrappers/kotlin/src/main/kotlin/com/hyperdht/Types.kt
+index 55864a6..aaa761a 100644
+--- a/wrappers/kotlin/src/main/kotlin/com/hyperdht/Types.kt
++++ b/wrappers/kotlin/src/main/kotlin/com/hyperdht/Types.kt
+@@ -20,6 +20,8 @@ object Errors {
+     const val RELAY_FAILED = -7
+     const val CANCELLED = -8
+     const val SERVER_ERROR = -9
++    const val HOLEPUNCH_BUSY = -10
++    const val BOTH_NATS_RANDOM = -11
+ 
+     fun describe(code: Int): String = Native.connectStrerror(code)
+ 
+diff --git a/wrappers/python/hyperdht/__init__.py b/wrappers/python/hyperdht/__init__.py
+index 948c342..1ae9908 100644
+--- a/wrappers/python/hyperdht/__init__.py
++++ b/wrappers/python/hyperdht/__init__.py
+@@ -38,9 +38,11 @@ from hyperdht._bindings import (
+     busy_close_count,
+ )
+ from hyperdht._ffi import (
++    ERR_BOTH_NATS_RANDOM,
+     ERR_CANCELLED,
+     ERR_CONNECTION_FAILED,
+     ERR_DESTROYED,
++    ERR_HOLEPUNCH_BUSY,
+     ERR_HOLEPUNCH_FAILED,
+     ERR_HOLEPUNCH_TIMEOUT,
+     ERR_NO_ADDRESSES,
+@@ -85,6 +87,8 @@ __all__ = [
+     "ERR_RELAY_FAILED",
+     "ERR_CANCELLED",
+     "ERR_SERVER_ERROR",
++    "ERR_HOLEPUNCH_BUSY",
++    "ERR_BOTH_NATS_RANDOM",
+ ]
+ 
+ __version__ = "0.1.0"
+diff --git a/wrappers/python/hyperdht/_ffi.py b/wrappers/python/hyperdht/_ffi.py
+index 000fde4..a0cc2dc 100644
+--- a/wrappers/python/hyperdht/_ffi.py
++++ b/wrappers/python/hyperdht/_ffi.py
+@@ -70,6 +70,8 @@ ERR_HOLEPUNCH_TIMEOUT = -6
+ ERR_RELAY_FAILED = -7
+ ERR_CANCELLED = -8
+ ERR_SERVER_ERROR = -9
++ERR_HOLEPUNCH_BUSY = -10
++ERR_BOTH_NATS_RANDOM = -11
+ 
+ 
+ # ---------------------------------------------------------------------------

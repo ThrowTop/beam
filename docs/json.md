@@ -43,5 +43,6 @@ the same file later continues where it stopped. Ignore events and fields you do 
 - The link works from `ready` on. Without a network there is no `ready`, and beam keeps trying.
 - `receiver`: everybody who opens the link gets a number. States: `connecting`, `looking` (at the list of files), `receiving`, `done`, `left`,
   `failed` (no direct connection). The same number can come back after `left` or `failed`.
+  In versions after 0.1.5, `"relay":true` is there while it goes through the relay, because no direct connection was possible.
 - `failed`: a file in a folder that cannot be read and is not in the link. It comes before `link`.
 - The link lives as long as the process.

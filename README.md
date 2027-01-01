@@ -206,11 +206,15 @@ Windows 10 or 11, x64. Before Windows 11 24H2, a black window can flash up for a
 ## Good to know
 
 - Both PCs have to be on. There is no server that keeps your files in between.
-- beam connects directly or not at all. Some VPNs, mobile and company networks do not allow that.
+- Between your PCs, beam connects directly or not at all. Some VPNs, mobile and company networks do not allow that:
+  `beam diagnose laptop` says what yours does, and why the last transfers were as fast as they were.
+- A link connects directly too. Only where no direct way exists, a download of up to 90 MB goes through a relay on Cloudflare. It is
+  encrypted from end to end: Cloudflare sees IP addresses, times and sizes, but never names or contents. The relay has a small
+  allowance for each day.
 - As with anything peer-to-peer, the two sides can see each other's IP address.
 - Two computers cannot find each other on their own. Your PCs use the public
   [HyperDHT](https://github.com/holepunchto/hyperdht) network for that, links a tiny script on Cloudflare
-  that passes a few short messages. Neither ever gets your files.
+  that passes a few short messages. Neither can read your files.
 - While it runs, beam shows this PC's name and code to the local network. Only paired PCs can connect, and
   Settings can hide it.
 
