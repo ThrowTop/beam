@@ -43,11 +43,13 @@ struct FolderState {
     uint64_t failed = 0;               // Reading: files that could not be copied
     int readers = 0;                   // Mine: connected now
     double speed = 0;                  // Reading: bytes a second; 0 when not known yet
+    uint64_t seconds_left = 0;         // Reading: 0 when not known yet
     struct Sending {
         std::string name;
         uint64_t done = 0, size = 0;  // Of this file; the other PC confirmed `done`
         uint64_t place = 0;           // In the order of the names, which readers follow; 0: too many files to count
         double speed = 0;
+        uint64_t seconds_left = 0;    // For this file and all after it, as if the reader had none of them; 0: not known
         bool operator==(const Sending&) const = default;
     };
     std::vector<Sending> sending{};  // Mine: one for each reader that is getting a file now. What it has already, only the reader knows.

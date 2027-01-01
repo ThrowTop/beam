@@ -6,6 +6,7 @@
 #include <string>
 
 #include "node.h"
+#include "speed.h"
 
 namespace beam {
 
@@ -37,9 +38,8 @@ private:
         std::string last_done;
         bool lost = false;  // Receiving: interrupted in the middle of a file, and it may go on.
         uint64_t shown_at = 0;
-        uint64_t measured_at = 0;
         uint64_t measured_size = 0;
-        double speed = 0;
+        Speed speed;
     };
     std::map<uint64_t, Transfer> transfers_;
 };

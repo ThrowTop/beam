@@ -9,6 +9,7 @@
 #include <sodium.h>
 
 #include <cstdio>
+#include <map>
 
 #include "app/drop.h"
 #include "app/menus.h"
@@ -200,6 +201,35 @@ int main() {
         tell(Kind::FileFailed, true, 0, "it is not there");
         const auto bad = tell(Kind::SendFinished, true, 0);
         check(bad && bad->status == beam::TransferRow::Status::Failed && bad->detail == "1 file not the same, big.bin: it is not there", "a row after a difference");
+    }
+    {
+        using Kind = beam::Event::Kind;
+        beam::Transfers transfers;
+        uint64_t now = 1000;
+        std::string detail;
+        const auto tell = [&](Kind kind, bool incoming, uint64_t done, uint64_t size) {
+            if (const auto row = transfers.apply({kind, incoming, incoming ? 2u : 1u, key, "a.bin", "", done, size, 3, 12'000'000'000, false}, now)) detail = row->detail;
+        };
+        for (const bool incoming : {false, true}) {
+            tell(Kind::Connected, incoming, 0, 0);
+            tell(Kind::FileStarted, incoming, 0, 1'000'000'000);
+            tell(Kind::FileSkipped, incoming, 0, 1'000'000'000);  // There already: not speed
+            tell(Kind::FileStarted, incoming, 0, 11'000'000'000);
+            for (uint64_t done = 0; done < 1'000'000'000; done += 1'000'000, now += 100) {
+                tell(Kind::FileProgress, incoming, done, 11'000'000'000);
+                if (done == 2'000'000) check(!detail.contains("left"), ("no time left at once: " + detail).c_str());
+            }
+            check(detail.ends_with(incoming ? "GB, 10.0 MB/s" : "GB, 10.0 MB/s, about 17 min left"), ("speed and time left: " + detail).c_str());
+        }
+        beam::Speed speed;  // One bad moment changes the time left little.
+        for (now = 1000; now < 61'000; now += 500) speed.add(5'000'000, now);
+        const uint64_t before = speed.seconds_for(36'000'000'000);
+        speed.add(0, now);
+        const uint64_t after = speed.seconds_for(36'000'000'000);
+        check(before >= 3590 && before <= 3610 && after > before && after < before * 103 / 100, (std::to_string(before) + " s, then " + std::to_string(after) + " s").c_str());
+        for (const auto& [seconds, text] : std::map<uint64_t, std::string>{{0, ""}, {59, "less than a minute left"}, {60, "about 1 min left"}, {3599, "about 1 h 0 min left"},
+                                                                          {20'400, "about 5 h 40 min left"}, {183'600, "about 2 d 3 h left"}})
+            check(beam::time_left_text(seconds) == text, ("time left: " + text).c_str());
     }
     {
         const auto filey = home / "Filey", actions = filey / "Actions" / "Actions.conf";

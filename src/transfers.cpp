@@ -7,7 +7,6 @@ namespace beam {
 namespace {
 
 constexpr uint64_t kShowEvery = 100;  // Milliseconds between progress updates
-constexpr uint64_t kMeasureEvery = 500;
 constexpr uint64_t kWorthShowing = 64 << 20;  // Takes a moment to read
 constexpr char kMore[] = " and more";
 
@@ -51,6 +50,7 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
         case Kind::Connected:
             row.status = Status::Active;
             row.detail = "Connected";
+            transfer.speed.restart(now);
             break;
         case Kind::FileChecking:
             row.status = Status::Active;
@@ -65,19 +65,18 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
             const uint64_t done = transfer.finished_size + event.done;
             if (event.kind == Kind::FileStarted) {
                 // Bytes an earlier attempt sent are not speed.
-                if (transfer.measured_at == 0 || event.done > 0) transfer.measured_at = now, transfer.measured_size = done;
-            } else if (now - transfer.measured_at >= kMeasureEvery) {
-                const double speed = double(done - transfer.measured_size) * 1000 / double(now - transfer.measured_at);
-                transfer.speed = transfer.speed == 0 ? speed : transfer.speed * 0.7 + speed * 0.3;
-                transfer.measured_at = now;
-                transfer.measured_size = done;
+                if (event.done > 0 || done < transfer.measured_size) transfer.speed.restart(now), transfer.measured_size = done;
             }
+            transfer.speed.add(done - std::min(done, transfer.measured_size), now);
+            transfer.measured_size = done;
             row.status = Status::Active;
             if (now - transfer.shown_at < kShowEvery) return std::nullopt;
             const uint64_t total = event.incoming ? transfer.finished_size + event.size : event.total_size;
             row.fraction = total == 0 ? 0 : std::min(1.0, double(done) / double(total));
             row.detail = size_text(double(done)) + " of " + size_text(double(total));
-            if (transfer.speed > 0) row.detail += ", " + size_text(transfer.speed) + "/s";
+            if (transfer.speed.now() > 0) row.detail += ", " + size_text(transfer.speed.now()) + "/s";
+            // What else comes, only the sender knows.
+            if (const uint64_t seconds = event.incoming ? 0 : transfer.speed.seconds_for(total - std::min(total, done))) row.detail += ", " + time_left_text(seconds);
             break;
         }
         case Kind::FileDone:
@@ -87,6 +86,7 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
             transfer.last_done = event.file;
             ++transfer.files;
             transfer.finished_size += event.size;
+            if (event.kind == Kind::FileSkipped) transfer.measured_size += event.size;  // It took no time.
             if (event.incoming && event.kind == Kind::FileDone) row.stored = event.text;
             return std::nullopt;
         case Kind::FileFailed:

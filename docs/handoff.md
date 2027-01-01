@@ -14,7 +14,7 @@ ends: the present only, no history. Updated 2027-01-01.
   Known limits, all accepted for simplicity: a renamed folder is sent again; one reader cannot be removed, only all of
   them with a new code; a file another program holds open is tried again at the next change, sync or reconnect; at most
   32 readers and 500,000 files. Nobody outside has audited it.
-  The owner's side shows, for each reader, the file it is sending, how far it is and how fast (owner asked, 2027-01-01); the copy shows a bar and the
+  The owner's side shows, for each reader, the file it is sending, how far it is and how fast (owner asked, 2027-01-01); both show the time left, from an average of about 25 s (`speed.h`), as do sends; the copy shows a bar and the
   speed. How much a reader still needs is not shown there: only the reader knows, and it can only ask for files. In 0.1.6, not released yet.
 - **The network library** no longer answers probes without end. Two PCs that both listen kept each other at full load
   that way, and anybody could start it with one forged packet. v0.1.0 has this fault, v0.1.1 not.
