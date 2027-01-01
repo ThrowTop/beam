@@ -2,6 +2,9 @@
 
 #include <uv.h>  // Brings in winsock2.h and windows.h in the right order.
 
+#include <iphlpapi.h>
+#include <netioapi.h>
+
 #include <hyperdht/hyperdht.h>
 #include <sodium.h>
 
@@ -62,6 +65,8 @@ constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr size_t kMaxTunnels = 32;
 constexpr int kMaxCopies = 100;  // Names like "a (2).txt" to look for
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
+constexpr uint64_t kPatience = 5 * 60 * 1000;  // Without keep_trying, once bytes of a send have arrived
+constexpr uint64_t kPathCheck = 3000;  // After the network changed: how long an open connection may stay silent
 
 struct Retry;
 
@@ -75,6 +80,8 @@ struct Job {
     std::vector<SourceFile> files;
     size_t index = 0;
     int failures = 0;
+    uint64_t failing_since = 0;
+    bool moved = false;  // Some of it has arrived.
     Retry* retry = nullptr;
 };
 
@@ -103,6 +110,7 @@ struct Link : std::enable_shared_from_this<Link> {
     enum class State { Idle, Offered, Hashing, WaitingForBegin, Moving, Ending } state = State::Idle;
     size_t in_flight = 0;
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
+    bool silent = false;     // Sending: nothing was confirmed since the network changed.
     std::unique_ptr<beam::Tunnel> tunnel;
     std::shared_ptr<beam::Clips::Link> clips;
     Awake awake;               // From the first file until the connection is gone
@@ -132,6 +140,18 @@ fs::path partial_path(const fs::path& folder, const Key& peer, const FileInfo& i
     return folder / L".beam" / (to_wide(to_code(id).substr(0, 32)) + L".part");
 }
 
+// Asked when a connection fails: what the DHT thinks (`online`) is some seconds old. Windows can be wrong too, except when it
+// sees no network at all.
+bool no_internet(bool online) {
+    using Ask = DWORD(WINAPI*)(NL_NETWORK_CONNECTIVITY_HINT*);
+    // Not in Windows 10 before version 2004.
+    static const auto ask = reinterpret_cast<Ask>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"iphlpapi.dll"), "GetNetworkConnectivityHint")));
+    NL_NETWORK_CONNECTIVITY_HINT hint{};
+    if (!ask || ask(&hint) != NO_ERROR) return false;
+    return hint.ConnectivityLevel == NetworkConnectivityLevelHintNone ||
+           (!online && hint.ConnectivityLevel == NetworkConnectivityLevelHintLocalAccess);
+}
+
 const char* connect_error_text(int error) {
     switch (error) {
         case HYPERDHT_ERR_PEER_NOT_FOUND:
@@ -149,6 +169,7 @@ struct Node::Impl {
     std::thread thread;
     uv_loop_t loop{};
     uv_async_t wake{};
+    uv_timer_t path_check{};  // Runs only after the network changed.
     hyperdht_t* dht = nullptr;
     std::vector<std::shared_ptr<Link>> links;
     std::vector<std::shared_ptr<Job>> jobs;
@@ -196,6 +217,8 @@ struct Node::Impl {
         uv_loop_init(&loop);
         uv_async_init(&loop, &wake, [](uv_async_t* handle) { static_cast<Impl*>(handle->data)->on_wake(); });
         wake.data = this;
+        uv_timer_init(&loop, &path_check);
+        path_check.data = this;
 
         hyperdht_opts_t dht_options;
         hyperdht_opts_default(&dht_options);
@@ -225,6 +248,7 @@ struct Node::Impl {
         hyperdht_on_network_change(dht, [](void* self) {
             if (const auto& folders = static_cast<Impl*>(self)->folders) folders->network_changed();
             if (const auto& clips = static_cast<Impl*>(self)->clips) clips->network_changed();
+            static_cast<Impl*>(self)->network_changed();
         }, this);
         if (options.receive) {
             hyperdht_keypair_t keypair;
@@ -271,6 +295,7 @@ struct Node::Impl {
         invites.reset();
         if (dht) hyperdht_destroy(dht, nullptr, nullptr);
         uv_close(reinterpret_cast<uv_handle_t*>(&wake), nullptr);
+        uv_close(reinterpret_cast<uv_handle_t*>(&path_check), nullptr);
         const uint64_t deadline = uv_hrtime() + 3'000'000'000;
         while (uv_loop_alive(&loop) && uv_hrtime() < deadline) {
             if (!uv_run(&loop, UV_RUN_NOWAIT)) break;
@@ -344,7 +369,7 @@ struct Node::Impl {
         const int result = hyperdht_connect(dht, job->peer.data(), [](int error, const hyperdht_connection_t* connection, void* data) {
             const std::unique_ptr<Dial> dial(static_cast<Dial*>(data));
             if (dial->self->stopping || dial->job->cancelled) return;
-            if (error != 0) dial->self->retry(dial->job, connect_error_text(error));
+            if (error != 0) dial->self->retry(dial->job, no_internet(hyperdht_is_online(dial->self->dht)) ? "this PC has no internet connection" : connect_error_text(error));
             else dial->self->open_link(connection, dial->job);
         }, dial);
         if (result != 0) {
@@ -355,7 +380,9 @@ struct Node::Impl {
 
     void retry(const std::shared_ptr<Job>& job, std::string reason) {
         if (stopping || job->cancelled) return;
-        if (++job->failures >= kMaxFailures && !options.keep_trying) {
+        if (++job->failures == 1) job->failing_since = uv_now(&loop);
+        const bool enough = job->moved ? uv_now(&loop) - job->failing_since >= kPatience : job->failures >= kMaxFailures;
+        if (enough && !options.keep_trying) {
             finish(job, Event::Kind::SendFailed, std::move(reason));
             return;
         }
@@ -370,6 +397,37 @@ struct Node::Impl {
             stop_retry(*job);
             self->connect(job, reason);
         }, std::min(kRetryDelay << std::min(job->failures - 1, 3), options.keep_trying ? kMaxRetryDelay : kRetryDelay), 0);
+    }
+
+    // Sends go on at once. An open connection may still work, as Windows also reports VPNs and new IPv6 addresses: it is asked
+    // for a sign of life, and replaced when none comes.
+    void network_changed() {
+        if (stopping) return;
+        for (const auto& job : std::vector(jobs)) {
+            job->failures = 0;
+            if (!job->retry) continue;  // Connected, or connecting
+            const std::string reason = job->retry->reason;
+            stop_retry(*job);
+            connect(job, reason);
+        }
+        bool asked = false;
+        for (const auto& link : links) {
+            if (!link->job || link->state == Link::State::Ending) continue;
+            link->silent = asked = true;
+            // An empty message is a keep-alive, and the other PC confirms it like any other.
+            const uint8_t nothing = 0;
+            auto* weak = new std::weak_ptr(link);
+            if (hyperdht_stream_write_with_drain(link->stream, &nothing, 0, [](hyperdht_stream_t*, void* data) {
+                    const std::unique_ptr<std::weak_ptr<Link>> weak(static_cast<std::weak_ptr<Link>*>(data));
+                    if (const auto link = weak->lock()) link->silent = false;
+                }, weak) < 0) delete weak;
+        }
+        if (asked) uv_timer_start(&path_check, [](uv_timer_t* timer) { static_cast<Impl*>(timer->data)->replace_silent(); }, kPathCheck, 0);
+    }
+
+    void replace_silent() {
+        for (const auto& link : std::vector(links))
+            if (link->silent && link->stream) hyperdht_stream_destroy(link->stream);  // on_closed connects again.
     }
 
     static void stop_retry(Job& job) {
@@ -429,6 +487,7 @@ struct Node::Impl {
         if (!link->job) emit(*link, Event::Kind::Disconnected);
         if (!link->job || link->state == Link::State::Ending) return;
         if (link->cancelled) ++link->job->index;  // Its failure was reported.
+        if (link->silent && !stopping) return connect(link->job, "the network changed");
         // The answer to a Verify comes at once, except from a beam that does not know it.
         if (link->job->verify && link->state == Link::State::Offered)
             return finish(link->job, Event::Kind::SendFailed, "the other PC does not answer; it needs the newest beam too");
@@ -459,6 +518,7 @@ struct Node::Impl {
     }
 
     void on_message(Link& link, const uint8_t* data, size_t size) {
+        link.silent = false;
         if (size == 0) return;  // Keep-alive
         Reader reader({data + 1, size - 1});
         const bool ok = link.job ? on_answer(link, Type(data[0]), reader)
@@ -627,7 +687,9 @@ struct Node::Impl {
                     const auto link = sent->link.lock();
                     if (!link || !link->stream) return;
                     link->in_flight -= sent->size;
+                    link->silent = false;
                     link->job->failures = 0;
+                    link->job->moved = true;
                     // Idle: waiting for Stored.
                     if (link->state == Link::State::Moving || (link->state == Link::State::Idle && !link->cancelled)) {
                         Event event = link->node->event_of(*link, Event::Kind::FileArrived);
