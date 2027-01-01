@@ -842,14 +842,18 @@ struct Node::Impl {
         lost.push_back(std::move(one));
     }
 
+    void end_row(Link& link) {
+        link.state = Link::State::Ending;
+        emit(link, Event::Kind::Disconnected);
+        link.id = next_id();  // What still comes of this connection belongs to no row.
+    }
+
     void lose(Link& link) {
         link.file.close();
         link.hashing.request_stop();
-        link.state = Link::State::Ending;
         emit(link, Event::Kind::FileLost);
-        emit(link, Event::Kind::Disconnected);
         remember({link.id, link.peer, link.name, link.info, link.hash, stamp_of(link.partial)});
-        link.id = next_id();  // The old number now belongs to whoever continues the file.
+        end_row(link);
     }
 
     // For a file that the sender is about to offer. Only the first one of a connection can take over the number of a lost one.
@@ -950,10 +954,15 @@ struct Node::Impl {
                 if (link.state != Link::State::Moving || link.offset != link.info.size) return false;
                 store(link);
                 return true;
-            case Type::Cancel:
+            case Type::Cancel: {
                 if (link.state == Link::State::Idle) return true;
-                refuse(link, reader.u8() == 1 ? "it was cancelled on the other PC" : "the other PC stopped sending it");
+                const bool all = reader.u8() == 1;
+                refuse(link, all ? "it was cancelled on the other PC" : "the other PC stopped sending it");
+                if (!all) return true;
+                end_row(link);  // At once: a connection takes seconds to end.
+                hyperdht_stream_close(link.stream);
                 return true;
+            }
             default:
                 return false;
         }
