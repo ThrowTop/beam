@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <stop_token>
 #include <thread>
@@ -33,7 +34,8 @@ namespace {
 // little-endian. One file at a time: Offer, Accept, Begin, Data..., End or Cancel. The receiver ends
 // every offer with exactly one Have, Stored or Refuse, and the sender waits for it before the next
 // Offer; a Refuse can come at any point after the Offer. The stream already authenticates every byte; the only hash is over the part
-// a resumed file already has, which shows it is still the same file.
+// a resumed file already has, which shows it is still the same file. Both PCs keep it while the bytes pass, so after a lost
+// connection there is next to nothing to read. After a restart of beam both read at the same time, from Checking on.
 //
 // Added later, without a new version. A Begin before the first Offer is the plan, everything the sender is going to offer:
 // last u8 (0: more of it follows), total u64, then repeated: size u64, modified u64, length u16, name. Older receivers ignore
@@ -64,6 +66,7 @@ constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libu
 constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
 constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr size_t kMaxTunnels = 32;
+constexpr uint64_t kPointEvery = 1 << 20;
 constexpr size_t kMaxLost = 100;
 constexpr int kMaxCopies = 100;  // Names like "a (2).txt" to look for
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
@@ -84,6 +87,9 @@ struct Job {
     int failures = 0;
     uint64_t failing_since = 0;
     bool moved = false;  // Some of it has arrived.
+    // Of the file at `index`: the hash at several places that the other PC may have reached. They count only while the file is unchanged.
+    std::deque<Hasher> points;
+    std::optional<FileStamp> stamp;
     Retry* retry = nullptr;
 };
 
@@ -100,6 +106,8 @@ struct Lost {
     Key peer{};
     std::string name;
     FileInfo info;
+    Hasher hash;  // Of what arrived
+    std::optional<FileStamp> stamp;  // Of the partial file after that
 };
 
 // One connection. Kept alive by Impl::links and by hashing in progress.
@@ -116,10 +124,11 @@ struct Link : std::enable_shared_from_this<Link> {
     std::string name;
     FileInfo info;
     uint64_t offset = 0;
-    uint64_t accepted = 0;
+    Hasher hash;  // Of the bytes before `offset`. Receiving, they are in the partial file; sending, they were read.
     enum class State { Idle, Offered, Hashing, WaitingForBegin, Moving, Ending } state = State::Idle;
     size_t in_flight = 0;
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
+    std::optional<FileStamp> stamp;  // Sending: of `file`
     bool silent = false;     // Sending: nothing was confirmed since the network changed.
     std::unique_ptr<beam::Tunnel> tunnel;
     std::shared_ptr<beam::Clips::Link> clips;
@@ -132,9 +141,11 @@ struct Link : std::enable_shared_from_this<Link> {
     std::string first_needed;
     std::optional<Lost> resumed;  // It goes on with this one, under its number.
 
-    // Verifying
+    // Sending a file that continues, or verifying: our hash of the first `checked` bytes, and the other PC's
+    uint64_t checked = 0;
     bool hashed = false;       // Ours is ready, or could not be read.
-    std::optional<Hash> ours, theirs;
+    std::optional<Hasher> ours;
+    std::optional<Hash> theirs;
 };
 
 uint64_t saturating_add(uint64_t a, uint64_t b) { return a + b < a ? UINT64_MAX : a + b; }
@@ -501,7 +512,7 @@ struct Node::Impl {
         std::erase(links, link);
         if (!link->job) emit(*link, Event::Kind::Disconnected);
         if (!link->job || link->state == Link::State::Ending) return;
-        if (link->cancelled) ++link->job->index;  // Its failure was reported.
+        if (link->cancelled) answered(*link->job);  // Its failure was reported.
         if (link->silent && !stopping) return connect(link->job, "the network changed");
         // The answer to a Verify comes at once, except from a beam that does not know it.
         if (link->job->verify && link->state == Link::State::Offered)
@@ -522,12 +533,12 @@ struct Node::Impl {
         if (link.stream) hyperdht_stream_close(link.stream);
     }
 
-    void hash_file(Link& link, File file, uint64_t size, std::function<void(std::optional<Hash>)> done) {
+    void hash_file(Link& link, File file, uint64_t size, Hasher from, std::function<void(std::optional<Hasher>)> done) {
         link.state = Link::State::Hashing;
         link.hashing.request_stop();
         link.hashing = {};
-        in_background(&loop, [file = std::move(file), size, stop = link.hashing.get_token()]() mutable { return hash_prefix(std::move(file), size, stop); },
-                      [link = link.shared_from_this(), stop = link.hashing.get_token(), done = std::move(done)](std::optional<Hash> hash) {
+        in_background(&loop, [file = std::move(file), size, from, stop = link.hashing.get_token()]() mutable { return hash_prefix(std::move(file), size, from, stop); },
+                      [link = link.shared_from_this(), stop = link.hashing.get_token(), done = std::move(done)](std::optional<Hasher> hash) {
             if (link->stream && link->state == Link::State::Hashing && !stop.stop_requested()) done(hash);
         });
     }
@@ -563,7 +574,7 @@ struct Node::Impl {
         link.file.close();
         link.hashing.request_stop();
         link.awake.set(job.index < job.files.size());
-        for (; job.index < job.files.size(); ++job.index) {
+        for (; job.index < job.files.size(); answered(job)) {
             const SourceFile& source = job.files[job.index];
             link.name = source.name;
             link.cancelled = false;
@@ -580,9 +591,11 @@ struct Node::Impl {
                 continue;
             }
             link.info = *info;
+            link.stamp = link.file.stamp();
             link.state = Link::State::Offered;
             link.hashed = false;
-            link.ours = link.theirs = std::nullopt;
+            link.ours.reset();
+            link.theirs.reset();
             write(link, Writer(job.verify ? Type::Verify : Type::Offer).u8(kVersion).u64(info->size).u64(info->modified).text(source.name));
             return;
         }
@@ -591,9 +604,14 @@ struct Node::Impl {
         hyperdht_stream_close(link.stream);
     }
 
+    static void answered(Job& job) {
+        ++job.index;
+        job.points.clear();
+    }
+
     void next_file(Link& link) {
         link.job->failures = 0;
-        ++link.job->index;
+        answered(*link.job);
         offer_next(link);
     }
 
@@ -607,33 +625,28 @@ struct Node::Impl {
             case Type::Checking: {
                 const uint64_t size = reader.u64();
                 if (!reader.complete() || link.state != Link::State::Offered || size > link.info.size) return false;
-                emit_checking(link, size);
-                // Both PCs read it at the same time.
-                if (verify) hash_file(link, std::move(link.file), link.info.size, [this, &link](std::optional<Hash> hash) {
-                    link.state = Link::State::Idle;
-                    link.hashed = true;
-                    link.ours = hash;
-                    compare(link);
-                });
+                check(link, verify ? link.info.size : size);  // Both PCs read it at the same time.
                 return true;
             }
             case Type::Sum:
+                if (!verify || link.state != Link::State::Hashing || link.theirs) return false;
                 link.theirs = reader.hash();
-                if (!verify || !reader.complete() || (link.state != Link::State::Hashing && link.state != Link::State::Idle)) return false;
+                if (!reader.complete()) return false;
                 compare(link);
                 return true;
             case Type::Accept: {
                 const uint64_t offset = reader.u64();
                 const Hash theirs = reader.hash();
-                if (!reader.complete() || link.state != Link::State::Offered || offset > link.info.size) return false;
+                const bool checking = link.state == Link::State::Hashing && !link.theirs;
+                if (!reader.complete() || (link.state != Link::State::Offered && !checking) || offset > link.info.size) return false;
                 if (offset == 0) {
-                    begin_sending(link, 0);
-                } else {
-                    emit_checking(link, offset);
-                    hash_file(link, File::open_read(link.job->files[link.job->index].path), offset, [this, &link, offset, theirs](std::optional<Hash> ours) {
-                        begin_sending(link, ours == theirs ? offset : 0);
-                    });
+                    begin_sending(link, {});
+                    return true;
                 }
+                if (!checking) check(link, offset);  // No Checking came: it is an older beam, or knew the hash.
+                else if (offset != link.checked) return false;
+                link.theirs = theirs;
+                compare(link);
                 return true;
             }
             case Type::Have:
@@ -655,19 +668,41 @@ struct Node::Impl {
         }
     }
 
+    // Our half of the comparison. Only what was not read before is read.
+    void check(Link& link, uint64_t size) {
+        const Job& job = *link.job;
+        Hasher from;
+        if (link.stamp && link.stamp == job.stamp)
+            for (const Hasher& point : job.points)
+                if (point.size() <= size) from = point;
+        if (from.size() == 0) emit_checking(link, size);
+        link.checked = size;
+        hash_file(link, job.verify ? std::move(link.file) : File::open_read(job.files[job.index].path), size, from, [this, &link](std::optional<Hasher> hash) {
+            link.hashed = true;
+            link.ours = hash;
+            compare(link);
+        });
+    }
+
     void compare(Link& link) {
         if (!link.hashed || !link.theirs) return;
-        if (link.ours == link.theirs) emit(link, Event::Kind::FileDone);
+        const bool same = link.ours && link.ours->hash() == link.theirs;
+        if (!link.job->verify) return begin_sending(link, same ? *link.ours : Hasher());
+        if (same) emit(link, Event::Kind::FileDone);
         else emit(link, Event::Kind::FileFailed, link.ours ? "its contents are different there" : "cannot read it");
         next_file(link);
     }
 
-    void begin_sending(Link& link, uint64_t offset) {
-        link.offset = offset;
+    void begin_sending(Link& link, const Hasher& before) {
+        link.hashing.request_stop();
+        link.hash = before;
+        link.offset = before.size();
+        link.job->points = {before};
+        link.job->stamp = link.stamp;
         link.state = Link::State::Moving;
-        write(link, Writer(Type::Begin).u64(offset));
+        write(link, Writer(Type::Begin).u64(link.offset));
         emit(link, Event::Kind::FileStarted);
-        if (!link.file.seek(offset)) {
+        if (!link.file.seek(link.offset)) {
             cancel_file(link, "cannot read it");
             return;
         }
@@ -713,6 +748,10 @@ struct Node::Impl {
                     }
                     if (link->state == Link::State::Moving) {
                         link->node->emit(*link, Event::Kind::FileProgress);
+                        // In one window the parts can be confirmed in any order: the other PC has everything before it.
+                        auto& points = link->job->points;
+                        const uint64_t confirmed = link->offset - std::min<uint64_t>(link->offset, link->in_flight);
+                        while (points.size() > 1 && points[1].size() + kWindow <= confirmed) points.pop_front();
                         link->node->pump(*link);
                     }
                 }, sent);
@@ -722,6 +761,8 @@ struct Node::Impl {
             }
             link.offset += uint64_t(count);
             link.in_flight += size_t(count);
+            link.hash.add(chunk.data() + 1, size_t(count));
+            if (link.offset - link.job->points.back().size() >= kPointEvery) link.job->points.push_back(link.hash);
         }
         if (link.state != Link::State::Moving || link.offset < link.info.size) return;
         if (link.file.info() != link.info) {
@@ -738,6 +779,11 @@ struct Node::Impl {
         return !link.job && !link.name.empty() && link.state != Link::State::Idle && link.state != Link::State::Ending;
     }
 
+    static std::optional<FileStamp> stamp_of(const fs::path& path) {
+        const File file = File::open_read(path);
+        return file ? file.stamp() : std::nullopt;
+    }
+
     void remember(Lost one) {
         if (lost.size() >= kMaxLost) lost.erase(lost.begin());
         lost.push_back(std::move(one));
@@ -749,7 +795,7 @@ struct Node::Impl {
         link.state = Link::State::Ending;
         emit(link, Event::Kind::FileLost);
         emit(link, Event::Kind::Disconnected);
-        remember({link.id, link.peer, link.name, link.info});
+        remember({link.id, link.peer, link.name, link.info, link.hash, stamp_of(link.partial)});
         link.id = next_id();  // The old number now belongs to whoever continues the file.
     }
 
@@ -820,7 +866,8 @@ struct Node::Impl {
                 if (link.state == Link::State::Idle) return !link.name.empty() || on_plan(link, reader);
                 const uint64_t offset = reader.u64();
                 if (!reader.complete() || link.state != Link::State::WaitingForBegin) return false;
-                if (offset != 0 && offset != link.accepted) return false;
+                if (offset != 0 && offset != link.hash.size()) return false;
+                if (offset == 0) link.hash = {};
                 link.offset = offset;
                 link.state = Link::State::Moving;
                 emit(link, Event::Kind::FileStarted);
@@ -836,6 +883,7 @@ struct Node::Impl {
                     return true;
                 }
                 link.offset += bytes.size();
+                link.hash.add(bytes.data(), bytes.size());
                 emit(link, Event::Kind::FileProgress);
                 return true;
             }
@@ -915,9 +963,9 @@ struct Node::Impl {
             File file = open_inside(folder, text);
             if (!file) return no("it cannot be read there");
             write(link, Writer(Type::Checking).u64(info.size));
-            return hash_file(link, std::move(file), info.size, [this, &link](std::optional<Hash> hash) {
+            return hash_file(link, std::move(file), info.size, {}, [this, &link](std::optional<Hasher> hash) {
                 link.state = Link::State::Idle;
-                write(link, hash ? Writer(Type::Sum).bytes(hash->data(), hash->size()) : Writer(Type::Refuse).text("it cannot be read there"));
+                write(link, hash ? Writer(Type::Sum).bytes(hash->hash().data(), sizeof(Hash)) : Writer(Type::Refuse).text("it cannot be read there"));
             });
         }
         no(other ? "it was changed there or here" : "it is not there");
@@ -937,7 +985,8 @@ struct Node::Impl {
 
         link.partial = partial_path(folder, link.peer, link.info, link.name);
 
-        if (link.resumed && link.resumed->name == link.name && link.resumed->info == link.info) link.resumed.reset();
+        std::optional<Lost> before;
+        if (link.resumed && link.resumed->name == link.name && link.resumed->info == link.info) before = std::exchange(link.resumed, std::nullopt);
         std::error_code error;
         fs::create_directories(link.partial.parent_path(), error);
         link.file = File::open_write(link.partial);
@@ -947,22 +996,22 @@ struct Node::Impl {
         const fs::space_info space = fs::space(folder, error);
         if (!error && space.available < link.info.size - present) return refuse(link, "not enough disk space");
 
-        link.accepted = present;
-        if (present == 0) {
-            accept(link, {});
-        } else {
-            emit_checking(link, present);
-            if (link.planned) write(link, Writer(Type::Checking).u64(present));
-            hash_file(link, File::open_read(link.partial), present, [this, &link](std::optional<Hash> hash) {
-                if (!hash) link.accepted = 0;
-                accept(link, hash.value_or(Hash{}));
-            });
-        }
+        // Known, when the partial file is exactly as we left it.
+        const bool known = before && before->hash.size() == present && before->stamp && before->stamp == link.file.stamp();
+        link.hash = known ? before->hash : Hasher();
+        if (known || present == 0) return accept(link);
+        emit_checking(link, present);
+        if (link.planned) write(link, Writer(Type::Checking).u64(present));
+        hash_file(link, File::open_read(link.partial), present, {}, [this, &link](std::optional<Hasher> hash) {
+            link.hash = hash.value_or(Hasher());
+            accept(link);
+        });
     }
 
-    void accept(Link& link, const Hash& hash) {
+    void accept(Link& link) {
+        const Hash hash = link.hash.hash();
         link.state = Link::State::WaitingForBegin;
-        write(link, Writer(Type::Accept).u64(link.accepted).bytes(hash.data(), hash.size()));
+        write(link, Writer(Type::Accept).u64(link.hash.size()).bytes(hash.data(), hash.size()));
     }
 
     void store(Link& link) {

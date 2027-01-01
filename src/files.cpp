@@ -192,6 +192,15 @@ std::optional<FileInfo> File::info() const {
                     uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32 | data.ftLastWriteTime.dwLowDateTime};
 }
 
+std::optional<FileStamp> File::stamp() const {
+    BY_HANDLE_FILE_INFORMATION data;
+    FILE_BASIC_INFO times;
+    const std::optional<FileInfo> now = info();
+    if (!now || !GetFileInformationByHandle(handle_, &data) || !GetFileInformationByHandleEx(handle_, FileBasicInfo, &times, sizeof times) ||
+        times.ChangeTime.QuadPart == 0) return std::nullopt;
+    return FileStamp{*now, uint64_t(data.nFileIndexHigh) << 32 | data.nFileIndexLow, times.ChangeTime.QuadPart};
+}
+
 bool File::seek(uint64_t offset) {
     LARGE_INTEGER position;
     position.QuadPart = LONGLONG(offset);
@@ -221,20 +230,22 @@ void File::close() {
     if (handle_) CloseHandle(std::exchange(handle_, nullptr));
 }
 
-std::optional<Hash> hash_prefix(File file, uint64_t size, std::stop_token stop) {
-    if (!file) return std::nullopt;
-    crypto_generichash_state state;
-    crypto_generichash_init(&state, nullptr, 0, sizeof(Hash));
-    std::vector<uint8_t> buffer(1 << 20);
-    while (size > 0) {
-        const long long count = file.read(buffer.data(), size_t(std::min<uint64_t>(size, buffer.size())));
-        if (count <= 0 || stop.stop_requested()) return std::nullopt;
-        crypto_generichash_update(&state, buffer.data(), size_t(count));
-        size -= uint64_t(count);
-    }
+Hash Hasher::hash() const {
+    crypto_generichash_state state = state_;  // Finishing ends it.
     Hash hash;
     crypto_generichash_final(&state, hash.data(), hash.size());
     return hash;
+}
+
+std::optional<Hasher> hash_prefix(File file, uint64_t size, Hasher from, std::stop_token stop) {
+    if (!file || !file.seek(from.size())) return std::nullopt;
+    std::vector<uint8_t> buffer(1 << 20);
+    while (from.size() < size) {
+        const long long count = file.read(buffer.data(), size_t(std::min<uint64_t>(size - from.size(), buffer.size())));
+        if (count <= 0 || stop.stop_requested()) return std::nullopt;
+        from.add(buffer.data(), size_t(count));
+    }
+    return from;
 }
 
 fs::path copy_name(const fs::path& path, int number) {
