@@ -88,9 +88,11 @@ Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated
 - **Links** at 200 ms: 10 MB/s instead of 2.7. With 0.1 % loss they stay at about 1 to 2 MB/s. The library's HighSpeed mode (`congestionControlModule = 1`) was
   often 4 to 8 times faster there, but 37 % slower on a clean fast line, so it is not used.
 - **The page** notices a lost connection after 3 s, keeps trying during a download, and has "Details" that say how or why not it is connected.
-- **The relay** for links (owner, 2027-01-01: only if it can never cost money): downloads of up to 90 MB where no direct way exists, after about 30 s of trying. At most
+- **The relay** for links (owner, 2027-01-01: only if it can never cost money): downloads of up to 90 MB where no direct way exists, after about 17 s of trying, or at once when a browser has no WebRTC. At most
   17 % of the free plan's requests a day, whatever somebody does. Somebody who opens connections all day can still use up the free plan: then links do not work until
   midnight UTC, but nothing is billed.
+- **Two phones** (owner: the case the relay is for): the sender's page comes back at once when it is seen again, keeps the screen on while it waits, and has
+  "Send link" (the phone's own menu). Tested with Chromium as two phones, and with WebKit as an iPhone, which has no WebRTC on Windows: relay only.
 - All mixes work: 0.1.5 with the new page, the new beam with the page that is live, 0.1.5 and the new beam with each other.
 
 To bring it out, in this order: the owner tries `build/release/beam.exe` on both PCs; looks in the Cloudflare dashboard that the Workers plan is Free and Argo Smart

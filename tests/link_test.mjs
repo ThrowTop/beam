@@ -72,8 +72,9 @@ async function linkOf(shared) {
   return shared.log.match(/https:\S+/)[0].replace("https://throwtop.dev", origin);
 }
 const blocked = "window.block = true;";
-async function open(link, script) {
-  const page = await (await browser.newContext({ acceptDownloads: true })).newPage();
+const phone = { isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } };
+async function open(link, script, options = {}) {
+  const page = await (await browser.newContext({ acceptDownloads: true, ...options })).newPage();
   await page.addInitScript(peers + script);
   await page.goto(link);
   return page;
@@ -373,6 +374,57 @@ if (site && !process.env.OLD) Object.assign(tests, {
     await title(page, "Done", 60000);
     same(await saved(page), { "some.bin": some, "a.txt": tree["tree/a.txt"] });
     await sender.waitForFunction(() => document.querySelector("#guests").textContent.includes("Has everything"), null, { timeout: 5000 });
+  },
+  async "relay: two phones, and the sender's page sleeps in between"() {
+    // A phone stops a page that is not on screen. Its connections end without a word, and it only notices when it is back.
+    const sleepy = `{ const Socket = WebSocket; window.shared = []; window.locks = 0;
+      navigator.share = async (what) => { shared.push(what.url); };
+      Object.defineProperty(navigator, "wakeLock", { value: { request: async () => { locks++; return { release() {}, released: false }; } } });
+      window.WebSocket = class extends Socket {
+        set onmessage(f) { super.onmessage = (event) => { if (!this.dead && !(this.dead = window.asleep)) f(event); }; }
+        set onclose(f) { super.onclose = (event) => { if (!this.dead) f(event); }; }
+        send(data) { if (!this.dead && !(this.dead = window.asleep)) super.send(data); }
+      }; }`;
+    const sender = await open(`${origin}/beam/`, blocked + sleepy, phone);
+    await sender.setInputFiles("#files", [path.join(work, "some.bin"), path.join(work, "tree/a.txt")]);
+    await sender.waitForFunction(() => document.querySelector("#share-state").textContent.startsWith("Waiting"), null, { timeout: 20000 });
+    await sender.tap("#send-link");
+    const [link] = await sender.evaluate(() => shared);
+    if (!(await sender.evaluate(() => locks))) throw new Error("the screen can lock while it waits");
+    const sleep = () => sender.evaluate(() => { window.asleep = true; });
+    const wake = () => sender.evaluate(() => { window.asleep = false; document.dispatchEvent(new Event("visibilitychange")); });
+    await sleep(); // The link is pasted into another app.
+    const page = await open(link, folders + blocked, phone);
+    await title(page, "The sender is not there", 40000);
+    await wake();
+    const woken = Date.now();
+    await title(page, "2 files", 40000);
+    const waited = (Date.now() - woken) / 1000;
+    await page.tap("#download");
+    await reach(page, 0.3);
+    await sleep();
+    await title(page, "Connection lost", 150000).catch(() => {}); // It notices by itself, or when the sender is back.
+    const at = await progress(page), again = Date.now();
+    await wake();
+    await title(page, "Done", 40000);
+    same(await saved(page), { "some.bin": some, "a.txt": tree["tree/a.txt"] });
+    return `ready ${waited.toFixed(0)} s after the sender was back, went on from ${Math.floor(at * 100)}% and was done ${((Date.now() - again) / 1000).toFixed(0)} s after the second time,`;
+  },
+  async "relay: browsers without WebRTC"() {
+    const without = "delete window.RTCPeerConnection;";
+    const times = await Promise.all([[without, ""], ["", without], [without, without]].map(async ([mine, theirs]) => {
+      const sender = await open(`${origin}/beam/`, mine);
+      await sender.setInputFiles("#files", path.join(work, "tree/a.txt"));
+      await sender.waitForFunction(() => document.querySelector("#share-state").textContent.startsWith("Waiting"), null, { timeout: 20000 });
+      const page = await open(await sender.inputValue("#link"), folders + "delete window.showSaveFilePicker; window.showSaveFilePicker = async () => (await (await navigator.storage.getDirectory()).getDirectoryHandle('picked', { create: true })).getFileHandle('one.bin', { create: true });" + theirs), begin = Date.now();
+      await title(page, "1 file", 20000);
+      const took = (Date.now() - begin) / 1000;
+      await page.click("#download");
+      await title(page, "Done");
+      same(await saved(page), { "one.bin": tree["tree/a.txt"] });
+      return took.toFixed(1);
+    }));
+    return `connected after ${times.join(", ")} s,`;
   },
   async "relay: changed, repeated, missing and swapped messages"() {
     const at = "if (++count !== 60) return pass(data);";
