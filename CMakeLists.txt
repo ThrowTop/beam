@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.3)
-project(beam VERSION 0.1.5 LANGUAGES C CXX)
+project(beam VERSION 0.1.6 LANGUAGES C CXX)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "beam builds with Clang; found ${CMAKE_CXX_COMPILER_ID}.")

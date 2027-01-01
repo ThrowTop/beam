@@ -2,7 +2,8 @@
 
 python -I tests/transfer_test.py <beam.exe> <empty work folder> [speed-MB] [test]...
 """
-import ctypes, hashlib, json, os, pathlib, shutil, subprocess, sys, threading, time, traceback
+import ctypes, hashlib, json, os, pathlib, shutil, socket, subprocess, sys, threading, time, traceback
+from ipaddress import ip_address, ip_network
 
 BEAM, WORK = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
 SPEED_MB = int(sys.argv[3]) if len(sys.argv) > 3 else 512
@@ -214,7 +215,7 @@ def app_restart():
     assert len(list(saved.iterdir())) == 1 and not (b.inbox / "big.bin").exists(), "finished before the kill"
     start()
     app("--send", "b", tree, gone).wait(10)
-    wait(lambda: len(list(saved.iterdir())) == 2)
+    wait(lambda: len(list(saved.glob("*.txt"))) == 2)  # Not the ".new" that is still being written
     a.kill()
     gone.unlink()
     start()
@@ -287,7 +288,9 @@ def diagnose():
     assert off.returncode == 1 and "b: no connection: not online." in off.stdout and time.time() - begin < 40, off.stdout
     b.receive()
     on = a.run("diagnose", "b")
-    assert on.returncode == 0 and "b: connected in " in on.stdout and ", on this network, " in on.stdout, on.stdout
+    # With Tailscale running, two PCs on one machine reach each other at its 100.64.0.0/10 address.
+    tailscale = any(ip_address(ip) in ip_network("100.64.0.0/10") for ip in socket.gethostbyname_ex(socket.gethostname())[2])
+    assert on.returncode == 0 and "b: connected in " in on.stdout and (tailscale or ", on this network, " in on.stdout), on.stdout
     assert "Finding other PCs: works" in on.stdout and "This network: " in on.stdout and "The last transfers" not in on.stdout, on.stdout
     sent = a.run("send", "b", source)
     assert sent.returncode == 0 and "Connection: " in sent.stdout and " sent again; the " in sent.stdout, sent.stdout
@@ -299,7 +302,10 @@ def diagnose():
     log.write_text("an old line\n" * 10000, "utf8")  # It does not grow for ever.
     assert a.run("send", "b", make(a.root / "two.bin", 5 << 20)).returncode == 0
     end = time.time() + 10
-    while ": received, " not in log.read_text("utf8"):
+    while True:
+        try:
+            if ": received, " in log.read_text("utf8"): break
+        except PermissionError: pass  # beam is replacing it right now.
         assert time.time() < end, "no line"
         time.sleep(0.1)
     assert 30_000 < log.stat().st_size < 34_000 and log.read_text("utf8").startswith("an old line"), log.stat().st_size

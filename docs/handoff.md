@@ -42,8 +42,8 @@ ends: the present only, no history. Updated 2027-01-01.
   owner from nine designs. The tray shows the same sign, drawn by beam. The owner rejected the paper plane (Telegram), radio waves (the volume icon) and a single
   soft gradient (too basic and flat). In the README's pictures the icons were replaced in the pictures.
 - **Public:** `ThrowTop/beam`, MIT, with v0.1.5, one file, built on GitHub, not signed.
-- **Installed:** v0.1.5 on the PC and the laptop (there it runs from the next start of beam), both in the Start menu. Neither starts beam at sign-in: after a restart SSH to the laptop needs
-  somebody to open beam there. The owner has been asked.
+- **Installed:** 0.1.6 (not released yet) on the PC in `%LOCALAPPDATA%\Programs\beam`, starting at sign-in; v0.1.5 on the laptop, which does not start beam at sign-in: after a restart SSH to it
+  needs somebody to open beam there.
 - **After sleep:** the laptop slept and woke with beam running, which was idle afterwards: 8 s of processor time
   in 19 minutes.
 - **A link between two networks** works: from the PC at home to Safari on an iPhone on 5G, 7 MB/s. The owner
@@ -73,7 +73,7 @@ ends: the present only, no history. Updated 2027-01-01.
   a file was changed, so only the same link goes on. Without a folder picker (Firefox, Safari) it says first what does not fit.
   Chromium keeps the PC awake by itself while connected, seen with Edge on the laptop; other browsers may not, and the page says so.
 
-## Reliability (2027-01-01): built and tested here, not released, nothing deployed or pushed
+## Reliability (2027-01-01): version 0.1.6, built, tested and on the owner's PC; not released, nothing deployed or pushed
 
 Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated networks on one PC, never on a real mobile network.
 
@@ -95,7 +95,7 @@ Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated
   "Send link" (the phone's own menu). Tested with Chromium as two phones, and with WebKit as an iPhone, which has no WebRTC on Windows: relay only.
 - All mixes work: 0.1.5 with the new page, the new beam with the page that is live, 0.1.5 and the new beam with each other.
 
-To bring it out, in this order: the owner tries `build/release/beam.exe` on both PCs; looks in the Cloudflare dashboard that the Workers plan is Free and Argo Smart
+To bring it out, in this order: the owner tries 0.1.6 on the PC; looks in the Cloudflare dashboard that the Workers plan is Free and Argo Smart
 Routing is off; then the Worker (`bun run deploy` in `worker/`), the site, hyperdht-cpp stays local (beam carries the patch), and a release of beam.
 
 Two PCs of the owner that are both on mobile networks still cannot connect, if both hide their ports. A link of up to 1 GB is the way around it. IPv6 would

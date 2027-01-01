@@ -104,6 +104,8 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   one PC there, so it does not show that two networks connect.
 - `--json` is for the owner's launcher Glint, which starts the installed `beam.exe`. `docs/json.md` is the promise: add to it, never change or
   remove. Its progress counts `FileArrived` (confirmed by the other PC), not `FileProgress`. In that mode nothing else may be printed.
+- `beam.exe` has no `--version`: a word it does not know opens the app, with the owner's settings, and moves every entry in Windows to that file. Read
+  the version from the file's properties.
 - `rogue_test` is a paired PC that breaks the rules of a transfer. In a test, make a huge file with `fsutil` (sparse, then `seteof`): Python's
   `truncate` writes zeros and fills the drive.
 - Build and test through `dev.ps1`. The transfer test uses the public DHT, on one PC only: it does
