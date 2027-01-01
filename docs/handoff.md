@@ -1,7 +1,7 @@
 # Handoff
 
 Where beam stands and what comes next. Read it when a session starts and rewrite it before the session
-ends: the present only, no history. Updated 2026-12-28.
+ends: the present only, no history. Updated 2027-01-01.
 
 ## Where it stands
 
@@ -72,6 +72,23 @@ ends: the present only, no history. Updated 2026-12-28.
   if there is room, twice the space for a moment. After Cancel the parts stay there. It works with older beams. Their links do not say when
   a file was changed, so only the same link goes on. Without a folder picker (Firefox, Safari) it says first what does not fit.
   Chromium keeps the PC awake by itself while connected, seen with Edge on the laptop; other browsers may not, and the page says so.
+
+## Reliability review (2027-01-01): found, nothing changed yet
+
+Measured with simulated networks on one PC, never on a real mobile network.
+
+1. Slow start: with 3 to 10 ms between two PCs, the first 10 s of a transfer crawl (268 MB in 13.5 s instead of 3.1 s, 3 of 3 runs).
+   libudx reads the time from libuv, which is stale after `pump` blocked the loop, so it measures 0 ms. Fix: `uv_update_time(handle->loop)` at the
+   start of `on_uv_udp_recv`, through `cmake/HardenUdx.cmake` in hyperdht-cpp.
+2. Links at 150 ms and more fall to about 1 MB/s. Fix: `rtc::SetSctpSettings` with a minimum retransmit timeout of 1000 ms and a 4 MB send buffer.
+3. The page reacts to a lost connection after 15 s, and its one "hello" can get lost, after which it waits forever. One failed reconnect ends a running
+   download. The Worker's 200 messages per receiver last for about 20 reconnects.
+4. Sends do not hear of a network change (`hyperdht_on_network_change` tells only folders and clips): 13 s or more until they notice, then up to 15 s of waiting.
+5. Each reconnect hashes the part that arrived, on one PC after the other.
+6. `holepunch.cpp` ignores that `punch()` was refused (one random punch per 20 s): a dial may then never end. From the code, not reproduced.
+7. Cancelling a send looks like a lost connection on the other PC. Unfinished sends are forgotten when beam ends.
+8. Nothing says why a transfer was slow or a connection failed: no delay, loss, NAT type or limiting side.
+9. Two mobile networks: only IPv6 (large) or a relay helps. The owner has not decided about a relay.
 
 ## Not tested
 
