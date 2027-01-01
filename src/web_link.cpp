@@ -1,6 +1,6 @@
 // The sending side of the beam page. Its protocol is described in the site's src/beam/core.js (the
-// code in the link and the encryption), worker/signal.js (the server that introduces the two sides)
-// and src/beam/link.js (the data channel); change both ends together.
+// code in the link and the encryption), worker/signal.js (the server that introduces the two sides, and the relay),
+// src/beam/link.js (the data channel) and src/beam/relay.js (what takes its place on a relay); change both ends together.
 
 #include "web_link.h"
 
@@ -18,9 +18,13 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <set>
+#include <span>
+#include <sstream>
 #include <thread>
 
 #include "awake.h"
+#include "wire.h"
 
 namespace beam {
 
@@ -30,7 +34,15 @@ using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
+#ifdef BEAM_TEST_SIGNAL  // Only in a build made for the link tests, see CMakeLists.txt.
+constexpr wchar_t kHost[] = L"localhost";
+const INTERNET_PORT kPort = INTERNET_PORT(std::atoi(std::getenv("BEAM_TEST_PORT")));
+constexpr DWORD kSecure = 0;
+#else
 constexpr wchar_t kHost[] = L"throwtop.dev";
+constexpr INTERNET_PORT kPort = INTERNET_DEFAULT_HTTPS_PORT;
+constexpr DWORD kSecure = WINHTTP_FLAG_SECURE;
+#endif
 constexpr char kPage[] = "https://throwtop.dev/beam/#";
 constexpr size_t kPiece = 64 * 1024;
 constexpr size_t kRead = 1024 * 1024;
@@ -42,6 +54,15 @@ constexpr auto kConnectTimeout = 25s;
 constexpr auto kLostTimeout = 15s;
 constexpr auto kPing = 30s;
 constexpr auto kShowEvery = 200ms;
+
+// The relay. The server ends one whose sender does not keep to the window.
+constexpr uint64_t kRelayWindow = 2 * 1024 * 1024;  // On its way to the receiver
+constexpr size_t kRecord = 129 * 1024;              // In one message: two pieces of a file, or many small files
+constexpr size_t kMaxReply = 4 * 1024;              // From a receiver
+constexpr size_t kIdSize = 36;                      // The server's name for a receiver, before every message
+constexpr size_t kSaltSize = 32;
+constexpr auto kRelaySilence = 120s;  // While receiving; it confirms every 512 KB.
+constexpr auto kSenderLinger = 10s;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -66,6 +87,30 @@ std::optional<Bytes> from_base64(const std::string& text) {
 }
 
 std::string dump(const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); }
+
+// Adds where the WebRTC candidates in a text can be reached. Only our own words: the text can be the other side's.
+void add_ways(std::set<std::string>& ways, const std::string& text) {
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.starts_with("candidate:") && !line.starts_with("a=candidate:")) continue;
+        std::istringstream words(line);
+        std::string skip, protocol, address, type;
+        if (!(words >> skip >> skip >> protocol >> skip >> address >> skip >> skip >> type)) continue;
+        if (protocol != "udp" && protocol != "UDP") continue;
+        const bool six = address.contains(':');
+        if (type == "host") ways.insert(six && (address[0] == '2' || address[0] == '3') ? "internet (IPv6)" : "its own network");
+        else if (type == "srflx" || type == "prflx") ways.insert(six ? "internet (IPv6)" : "internet (IPv4)");
+    }
+}
+
+std::string ways_text(const std::set<std::string>& ways) {
+    std::string text;
+    for (const std::string& way : ways) text += (text.empty() ? "" : ", ") + way;
+    return text.empty() ? "nothing" : text;
+}
+
+using RelayKey = std::array<uint8_t, crypto_aead_aes256gcm_KEYBYTES>;
+using Salt = std::array<uint8_t, kSaltSize>;
 
 // What the link's secret gives: the room name the server sees, and the key it does not.
 class Secret {
@@ -102,12 +147,101 @@ public:
         if (!value.is_object()) return std::nullopt;
         return value;
     }
+    // For one relayed connection and direction. Both sides add a fresh salt, so no key is ever used twice.
+    RelayKey relay_key(const Salt& host, const Salt& guest, std::string_view info) const {
+        std::array<uint8_t, 2 * kSaltSize> salt;
+        std::ranges::copy(guest, std::ranges::copy(host, salt.begin()).out);
+        unsigned char prk[crypto_kdf_hkdf_sha256_KEYBYTES];
+        RelayKey key;
+        crypto_kdf_hkdf_sha256_extract(prk, salt.data(), salt.size(), secret_, sizeof secret_);
+        crypto_kdf_hkdf_sha256_expand(key.data(), key.size(), info.data(), info.size(), prk);
+        sodium_memzero(prk, sizeof prk);
+        return key;
+    }
 
 private:
     static constexpr size_t kIv = crypto_aead_aes256gcm_NPUBBYTES;
     uint8_t secret_[16];
     uint8_t key_[crypto_aead_aes256gcm_KEYBYTES];
     std::string room_;
+};
+
+// A connection through the server, where no direct one is possible. It has its own encryption: messages are numbered,
+// so one that is missing, repeated, changed or out of order does not open. A message holds several of those a data
+// channel would carry: <1 byte: 0 text, 1 binary> <4 bytes: length> <content>, again and again.
+class Relay {
+public:
+    enum class Kind : uint8_t { Text, Binary };
+
+    Relay(const Secret& secret, const Salt& host, const Salt& guest)
+        : out_(secret.relay_key(host, guest, "beam relay host")), in_(secret.relay_key(host, guest, "beam relay guest")) {}
+    ~Relay() {
+        sodium_memzero(out_.data(), out_.size());
+        sodium_memzero(in_.data(), in_.size());
+    }
+    Relay(const Relay&) = delete;
+    Relay& operator=(const Relay&) = delete;
+
+    void add(Kind kind, std::string_view content) {
+        if (waiting_.empty() || waiting_.back().size() + 5 + content.size() > kRecord) waiting_.emplace_back();
+        std::string& record = waiting_.back();
+        record += char(kind);
+        for (int shift = 0; shift < 32; shift += 8) record += char(uint8_t(content.size() >> shift));
+        record += content;
+    }
+    bool full() const { return waiting_.size() > 1; }
+
+    // The next message, if the receiver has room for it.
+    std::optional<std::string> take() {
+        if (waiting_.empty()) return std::nullopt;
+        const std::string& record = waiting_.front();
+        std::string sealed(record.size() + crypto_aead_aes256gcm_ABYTES, '\0');
+        if (sent_ + sealed.size() - confirmed_ > kRelayWindow) return std::nullopt;
+        crypto_aead_aes256gcm_encrypt(reinterpret_cast<uint8_t*>(sealed.data()), nullptr, reinterpret_cast<const uint8_t*>(record.data()),
+                                      record.size(), nullptr, 0, nullptr, nonce(sealed_++).data(), out_.data());
+        sent_ += sealed.size();
+        waiting_.pop_front();
+        return sealed;
+    }
+
+    // What the receiver says. Nothing when it did not write this, or breaks the rules; then it is over.
+    std::optional<std::vector<std::string>> open(std::span<const uint8_t> message) {
+        constexpr size_t kClear = 4;
+        if (message.size() < kClear + crypto_aead_aes256gcm_ABYTES || message.size() > kMaxReply) return std::nullopt;
+        const auto sealed = message.subspan(kClear);
+        Bytes record(sealed.size() - crypto_aead_aes256gcm_ABYTES);
+        if (crypto_aead_aes256gcm_decrypt(record.data(), nullptr, nullptr, sealed.data(), sealed.size(), message.data(), kClear,
+                                          nonce(opened_++).data(), in_.data()) != 0)
+            return std::nullopt;
+        Reader clear(message.first(kClear));
+        const uint64_t confirmed = u32(clear);
+        if (confirmed < confirmed_ || confirmed > sent_) return std::nullopt;
+        confirmed_ = confirmed;
+        std::vector<std::string> texts;
+        for (Reader reader(record); reader.more();) {
+            if (Kind(reader.u8()) != Kind::Text) return std::nullopt;
+            const size_t size = u32(reader);
+            texts.push_back(reader.text(size));
+            if (!reader.more() && !reader.complete()) return std::nullopt;
+        }
+        return texts;
+    }
+
+private:
+    static uint32_t u32(Reader& reader) {
+        const uint32_t low = reader.u16();
+        return low | uint32_t(reader.u16()) << 16;
+    }
+    static std::array<uint8_t, crypto_aead_aes256gcm_NPUBBYTES> nonce(uint32_t number) {
+        std::array<uint8_t, crypto_aead_aes256gcm_NPUBBYTES> bytes{};
+        for (size_t i = 0; i < 4; ++i) bytes[bytes.size() - 1 - i] = uint8_t(number >> (8 * i));
+        return bytes;
+    }
+
+    RelayKey out_, in_;
+    uint32_t sealed_ = 0, opened_ = 0;  // The server ends a connection long before these are used up.
+    std::deque<std::string> waiting_;
+    uint64_t sent_ = 0, confirmed_ = 0;
 };
 
 // Work for the Share's own thread. Callbacks of the library and of the server connection hold it, so
@@ -147,11 +281,13 @@ public:
     struct Events {
         std::function<void(bool)> connected;
         std::function<void(std::string)> message;
+        std::function<void(std::string)> record;  // Relayed
     };
     Signal(std::string path, Events events) : path_(to_wide(path)), events_(std::move(events)), thread_([this] { run(); }) {}
     ~Signal() {
         stop();
         thread_.join();
+        if (sender_.joinable()) sender_.join();
     }
     void stop() {
         std::lock_guard lock(mutex_);
@@ -160,13 +296,56 @@ public:
         if (handle_) WinHttpCloseHandle(std::exchange(handle_, nullptr));
         socket_ = false;
         wake_.notify_one();
+        more_.notify_one();
     }
-    void send(const std::string& text) {
+    void send(std::string text) {
         std::lock_guard lock(mutex_);
-        if (socket_) WinHttpWebSocketSend(handle_, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, const_cast<char*>(text.data()), DWORD(text.size()));
+        if (!socket_) return;
+        if (!sending_) return transmit(handle_, text, true);
+        texts_.push_back(std::move(text));
+        more_.notify_one();
+    }
+    // These are large, and a slow line must not hold up the caller. So a thread sends them, and everything else
+    // meanwhile; it ends when there was nothing for a while. The window of each relay limits what waits here.
+    void send_record(std::string record) {
+        std::lock_guard lock(mutex_);
+        if (!socket_) return;
+        records_.push_back(std::move(record));
+        more_.notify_one();
+        if (sending_) return;
+        if (sender_.joinable()) sender_.join();  // It has ended.
+        sending_ = true;
+        sender_ = std::thread([this] { send_waiting(); });
     }
 
 private:
+    static void transmit(HINTERNET socket, std::string& data, bool text) {
+        WinHttpWebSocketSend(socket, text ? WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
+                             data.data(), DWORD(data.size()));
+    }
+
+    void send_waiting() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            more_.wait_for(lock, kSenderLinger, [&] { return stopping_ || !texts_.empty() || !records_.empty(); });
+            if (stopping_ || (texts_.empty() && records_.empty())) {
+                sending_ = false;
+                return;
+            }
+            const bool text = !texts_.empty();  // Short, and somebody else may be waiting for it.
+            std::deque<std::string>& queue = text ? texts_ : records_;
+            std::string data = std::move(queue.front());
+            queue.pop_front();
+            const HINTERNET socket = handle_;
+            busy_ = true;
+            lock.unlock();
+            transmit(socket, data, text);
+            lock.lock();
+            busy_ = false;
+            idle_.notify_one();
+        }
+    }
+
     void run() {
         auto delay = 1000ms;
         for (;;) {
@@ -190,9 +369,13 @@ private:
         return true;
     }
     void drop() {
-        std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
         socket_ = false;
         if (handle_) WinHttpCloseHandle(std::exchange(handle_, nullptr));
+        // For the next connection none of it has a meaning.
+        texts_.clear();
+        records_.clear();
+        idle_.wait(lock, [&] { return !busy_; });
     }
 
     // One connection, until it ends. True when it was established.
@@ -200,7 +383,7 @@ private:
         const HINTERNET internet = WinHttpOpen(L"beam", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
         if (!internet) return false;
         WinHttpSetTimeouts(internet, 10000, 10000, 10000, 10000);
-        const HINTERNET server = WinHttpConnect(internet, kHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+        const HINTERNET server = WinHttpConnect(internet, kHost, kPort, 0);
         bool established = false;
         if (const HINTERNET socket = server ? upgrade(server) : nullptr) {
             established = true;
@@ -215,7 +398,7 @@ private:
 
     HINTERNET upgrade(HINTERNET server) {
         const HINTERNET request = WinHttpOpenRequest(server, L"GET", path_.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+                                                     WINHTTP_DEFAULT_ACCEPT_TYPES, kSecure);
         if (!request || !adopt(request, false)) return nullptr;
         HINTERNET socket = nullptr;
         if (WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
@@ -240,17 +423,21 @@ private:
             message.append(buffer, count);
             if (message.size() > 256 * 1024) return;
             if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE || type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE) continue;
-            events_.message(std::exchange(message, {}));
+            (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE ? events_.message : events_.record)(std::exchange(message, {}));
         }
     }
 
     std::wstring path_;
     Events events_;
-    std::mutex mutex_;  // Guards the four below.
-    std::condition_variable wake_;
+    std::mutex mutex_;  // Guards the rest.
+    std::condition_variable wake_, more_, idle_;
     HINTERNET handle_ = nullptr;  // The request, then the WebSocket
     bool socket_ = false;
     bool stopping_ = false;
+    std::deque<std::string> texts_, records_;  // Waiting for the thread that sends
+    bool sending_ = false;                     // It runs,
+    bool busy_ = false;                        // and is in a call with the handle.
+    std::thread sender_;
     std::thread thread_;
 };
 
@@ -264,6 +451,8 @@ struct Guest {
     std::shared_ptr<rtc::DataChannel> channel;
     std::vector<rtc::Candidate> early;  // Before its answer
     bool answered = false;
+    std::set<std::string> ways, our_ways;
+    std::unique_ptr<Relay> relay;  // Instead of the peer
     std::optional<Clock::time_point> deadline;  // To connect, or to come back
 
     // What it asked for
@@ -371,7 +560,7 @@ struct Share::Impl {
         if (const auto left = message.find("left"); left != message.end() && left->is_string()) {
             // Connected ones no longer need the server.
             Guest* guest = find(left->get<std::string>());
-            if (guest && guest->shown.state == Receiver::State::Connecting) end(*guest, Receiver::State::Left);
+            if (guest && (guest->relay || guest->shown.state == Receiver::State::Connecting)) end(*guest, Receiver::State::Left);
             return;
         }
         const auto from = message.find("from"), data = message.find("data");
@@ -380,12 +569,15 @@ struct Share::Impl {
         if (!inner) return;
         const std::string id = from->get<std::string>();
         if (inner->contains("hello")) return offer(id);
+        if (const auto salt = inner->find("relay"); salt != inner->end() && salt->is_string()) return relay(id, salt->get<std::string>());
         Guest* guest = find(id);
         if (!guest || !guest->peer) return;
         // The other side can write anything here; the library throws on what it cannot use.
         try {
             if (const auto answer = inner->find("answer"); answer != inner->end()) {
-                guest->peer->setRemoteDescription({answer->at("sdp").get<std::string>(), "answer"});
+                const std::string sdp = answer->at("sdp").get<std::string>();
+                add_ways(guest->ways, sdp);
+                guest->peer->setRemoteDescription({sdp, "answer"});
                 guest->answered = true;
                 for (rtc::Candidate& candidate : guest->early) guest->peer->addRemoteCandidate(std::move(candidate));
                 guest->early.clear();
@@ -393,6 +585,7 @@ struct Share::Impl {
             if (const auto found = inner->find("candidate"); found != inner->end()) {
                 const std::string line = found->at("candidate").get<std::string>();
                 if (line.empty()) return;  // There are no more.
+                add_ways(guest->ways, line);
                 rtc::Candidate candidate(line, found->value("sdpMid", "0"));
                 if (guest->answered) guest->peer->addRemoteCandidate(std::move(candidate));
                 else if (guest->early.size() < 64) guest->early.push_back(std::move(candidate));
@@ -418,7 +611,8 @@ struct Share::Impl {
         };
     }
 
-    void offer(const std::string& id) {
+    // A new connection, direct or relayed, for somebody who may have had one.
+    Guest* begin(const std::string& id) {
         Guest* guest = find(id);
         if (!guest) {
             guest = guests.emplace_back(std::make_unique<Guest>()).get();
@@ -430,9 +624,14 @@ struct Share::Impl {
             guest->shown.number = number;
         }
         guest->id = id;
-        const uint64_t serial = guest->serial = ++last_serial;
+        guest->serial = ++last_serial;
         guest->deadline = Clock::now() + kConnectTimeout;
+        return guest;
+    }
 
+    void offer(const std::string& id) {
+        Guest* guest = begin(id);
+        const uint64_t serial = guest->serial;
         rtc::Configuration configuration;
         configuration.iceServers.emplace_back("stun:stun.cloudflare.com:3478");
         configuration.iceServers.emplace_back("stun:stun.l.google.com:19302");
@@ -440,11 +639,13 @@ struct Share::Impl {
             guest->peer = std::make_shared<rtc::PeerConnection>(configuration);
             guest->peer->onLocalDescription([this, serial](rtc::Description description) {
                 later(serial, [this, type = description.typeString(), sdp = std::string(description)](Guest& guest) {
-                    send(guest, {{"offer", {{"type", type}, {"sdp", sdp}}}});
+                    add_ways(guest.our_ways, sdp);
+                    send(guest, {{"offer", {{"type", type}, {"sdp", sdp}}}, {"relay", true}});  // We know how to relay.
                 })();
             });
             guest->peer->onLocalCandidate([this, serial](rtc::Candidate candidate) {
                 later(serial, [this, line = candidate.candidate(), mid = candidate.mid()](Guest& guest) {
+                    add_ways(guest.our_ways, line);
                     send(guest, {{"candidate", {{"candidate", line}, {"sdpMid", mid}}}});
                 })();
             });
@@ -453,10 +654,7 @@ struct Share::Impl {
             });
             guest->channel = guest->peer->createDataChannel("beam");
             guest->channel->setBufferedAmountLowThreshold(kMaxBuffered / 2);
-            guest->channel->onOpen(later(serial, [this](Guest& guest) {
-                guest.shown.state = Receiver::State::Looking;
-                for (const std::string& part : list) guest.channel->send(part);
-            }));
+            guest->channel->onOpen(later(serial, [this](Guest& guest) { opened(guest); }));
             guest->channel->onClosed(later(serial, [this](Guest& guest) { end(guest); }));
             guest->channel->onBufferedAmountLow(later(serial, [](Guest&) {}));  // Only wakes the thread.
             guest->channel->onMessage([](rtc::binary) {}, [this, serial](std::string text) {
@@ -465,6 +663,51 @@ struct Share::Impl {
         } catch (const std::exception&) {
             end(*guest);
         }
+    }
+
+    // The receiver found no direct way and asks for this. What we send goes out after its first message.
+    void relay(const std::string& id, const std::string& salt) {
+        const std::optional<Bytes> theirs = from_base64(salt);
+        if (!theirs || theirs->size() != kSaltSize) return;
+        Salt guest_salt, our_salt;
+        std::ranges::copy(*theirs, guest_salt.begin());
+        randombytes_buf(our_salt.data(), our_salt.size());
+        Guest* guest = begin(id);
+        guest->relay = std::make_unique<Relay>(secret, our_salt, guest_salt);
+        guest->shown.relay = true;
+        send(*guest, {{"relay", to_base64(our_salt.data(), our_salt.size())}});
+    }
+
+    void relayed(const std::string& message) {
+        if (message.size() < kIdSize) return;
+        Guest* guest = find(message.substr(0, kIdSize));
+        if (!guest || !guest->relay) return;
+        const std::span bytes(reinterpret_cast<const uint8_t*>(message.data()), message.size());
+        const auto texts = guest->relay->open(bytes.subspan(kIdSize));
+        if (!texts) return end(*guest);
+        if (guest->shown.state == Receiver::State::Connecting) opened(*guest);
+        for (const std::string& text : *texts) {
+            if (!guest->relay) return;  // The one before ended it.
+            asked(*guest, text);
+        }
+        if (!guest->relay) return;
+        guest->deadline.reset();
+        if (guest->shown.state == Receiver::State::Receiving) guest->deadline = Clock::now() + kRelaySilence;
+    }
+
+    void opened(Guest& guest) {
+        guest.shown.state = Receiver::State::Looking;
+        for (const std::string& part : list) give(guest, part);
+    }
+
+    static void give(Guest& guest, const std::string& text) {
+        if (guest.relay) guest.relay->add(Relay::Kind::Text, text);
+        else guest.channel->send(text);
+    }
+
+    void server_lost() {
+        for (const auto& guest : guests)
+            if (guest->relay) end(*guest);
     }
 
     void state_changed(Guest& guest, rtc::PeerConnection::State state) {
@@ -479,10 +722,14 @@ struct Share::Impl {
     }
     void end(Guest& guest, Receiver::State state) {
         if (guest.shown.state != Receiver::State::Done) guest.shown.state = state;
+        if (state == Receiver::State::Failed && guest.peer)
+            guest.shown.ways = "This PC can be reached on: " + ways_text(guest.our_ways) + ". The receiver on: " + ways_text(guest.ways) + ".";
         close(guest);
     }
 
-    static void close(Guest& guest) {
+    void close(Guest& guest) {
+        if (guest.relay) send(guest, {{"relay", false}});
+        guest.relay.reset();
         guest.deadline.reset();
         guest.wanted.clear();
         guest.file.close();
@@ -540,30 +787,47 @@ struct Share::Impl {
         }
     }
 
-    // Sends the next block. False when there is nothing to send now.
+    // Sends what it can now. True when there is more to do at once.
     bool pump(Guest& guest) {
-        if (guest.wanted.empty() || !guest.channel || !guest.channel->isOpen()) return false;
-        if (guest.channel->bufferedAmount() > kMaxBuffered || guest.sent - guest.shown.written > kMaxUnwritten) return false;
+        if (!guest.relay) return feed(guest);
+        for (;;) {
+            while (feed(guest)) {}
+            bool sent = false;
+            while (std::optional<std::string> record = guest.relay ? guest.relay->take() : std::nullopt) {
+                signal->send_record(guest.id + *record);
+                sent = true;
+            }
+            if (!sent) return false;
+        }
+    }
+
+    // Reads the next block into the connection. False when there is nothing to send now.
+    bool feed(Guest& guest) {
+        if (guest.wanted.empty() || guest.sent - guest.shown.written > kMaxUnwritten) return false;
+        if (guest.relay ? guest.relay->full() : !guest.channel || !guest.channel->isOpen() || guest.channel->bufferedAmount() > kMaxBuffered) return false;
         const size_t index = guest.wanted.front();
         const SourceFile& source = files[index];
         try {
             if (!guest.open) {
                 guest.open = true;
-                guest.channel->send(dump({{"file", index}}));
+                give(guest, dump({{"file", index}}));
                 guest.file = File::open_read(source.path);
                 const std::optional<FileInfo> info = guest.file ? guest.file.info() : std::nullopt;
                 // Changed since the link was made: the receiver was promised another size.
                 if (!info || info->size != source.size || !guest.file.seek(guest.position) ||
                     (guest.position > 0 && info->modified != source.modified)) return next(guest, "failed");
             }
-            const size_t size = size_t(std::min<uint64_t>(kRead, source.size - guest.position));
+            const size_t size = size_t(std::min<uint64_t>(guest.relay ? 2 * kPiece : kRead, source.size - guest.position));
             for (size_t filled = 0; filled < size;) {
                 const long long count = guest.file.read(block.data() + filled, size - filled);
                 if (count <= 0) return next(guest, "failed");
                 filled += size_t(count);
             }
-            for (size_t at = 0; at < size; at += kPiece)
-                guest.channel->send(reinterpret_cast<const rtc::byte*>(block.data() + at), std::min(kPiece, size - at));
+            for (size_t at = 0; at < size; at += kPiece) {
+                const size_t count = std::min(kPiece, size - at);
+                if (guest.relay) guest.relay->add(Relay::Kind::Binary, {block.data() + at, count});
+                else guest.channel->send(reinterpret_cast<const rtc::byte*>(block.data() + at), count);
+            }
             guest.position += size;
             guest.sent += size;
             return guest.position < source.size || next(guest, "end");
@@ -574,7 +838,7 @@ struct Share::Impl {
     }
 
     bool next(Guest& guest, const char* result) {
-        guest.channel->send(dump({{result, guest.wanted.front()}}));
+        give(guest, dump({{result, guest.wanted.front()}}));
         guest.file.close();
         guest.wanted.pop_front();
         guest.open = false;
@@ -613,6 +877,13 @@ std::unique_ptr<Share> Share::start(std::vector<SourceFile> files, std::function
     if (!error.empty()) return nullptr;
     static const bool once = [] {
         rtc::SetThreadPoolSize(4);
+        rtc::SctpSettings sctp;
+        // The library's 200 ms are less than the way across an ocean and back: everything counted as lost, again and again.
+        sctp.minRetransmitTimeout = 1000ms;
+        // At 200 ms its 1 MB allow 5 MB/s. With 4 MB more is lost in the queues of near routers than is won.
+        sctp.sendBufferSize = 2 * 1024 * 1024;
+        sctp.maxChunksOnQueue = 64 * 1024;
+        rtc::SetSctpSettings(sctp);
         return true;
     }();
     (void)once;
@@ -633,12 +904,16 @@ std::unique_ptr<Share> Share::start(std::vector<SourceFile> files, std::function
         Signal::Events{
             [self, queue = impl->queue](bool connected) {
                 queue->post([self, connected] {
+                    if (!connected) self->server_lost();
                     if (self->status != ShareState::Status::Refused)
                         self->status = connected ? ShareState::Status::Ready : ShareState::Status::Connecting;
                 });
             },
             [self, queue = impl->queue](std::string text) {
                 queue->post([self, text = std::move(text)] { self->signalled(text); });
+            },
+            [self, queue = impl->queue](std::string record) {
+                queue->post([self, record = std::move(record)] { self->relayed(record); });
             },
         });
     impl->thread = std::thread([self] { self->run(); });

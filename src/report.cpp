@@ -153,8 +153,10 @@ void LinkReport::show(const ShareState& state) {
     using Status = ShareState::Status;
     const auto show = [this](const Receiver& receiver) {
         const bool moving = receiver.state == Receiver::State::Receiving;
-        print_(line({{"event", "receiver"}, {"number", receiver.number}, {"state", state_text(receiver.state)}, {"done", receiver.written},
-                     {"total", receiver.total}, {"speed", uint64_t(moving ? receiver.speed : 0)}}));
+        Json event{{"event", "receiver"}, {"number", receiver.number}, {"state", state_text(receiver.state)}, {"done", receiver.written},
+                   {"total", receiver.total}, {"speed", uint64_t(moving ? receiver.speed : 0)}};
+        if (receiver.relay) event["relay"] = true;
+        print_(line(event));
     };
     if (state.status != last_.status) {
         if (state.status == Status::Ready) print_(line({{"event", "ready"}}));

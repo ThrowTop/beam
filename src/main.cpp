@@ -351,7 +351,8 @@ int run_link(std::vector<SourceFile> files) {
                 case State::Left: text = "left before it was done"; break;
                 case State::Failed: text = "could not connect directly"; break;
             }
-            std::printf("Receiver %d: %s\n", receiver.number, text);
+            std::printf("Receiver %d: %s%s\n", receiver.number, text, receiver.relay && receiver.state == State::Looking ? ", through the relay" : "");
+            if (receiver.state == State::Failed && !receiver.ways.empty()) std::printf("  %s\n", receiver.ways.c_str());
         }
         std::fflush(stdout);
         last = state;

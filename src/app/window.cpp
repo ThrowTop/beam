@@ -29,16 +29,17 @@ constexpr wchar_t kBack = 0xE72B, kFolder = 0xE8B7, kAdd = 0xE710, kSettings = 0
 std::string percent_text(const ShareState::Receiver& receiver) {
     using State = ShareState::Receiver::State;
     switch (receiver.state) {
-        case State::Connecting: return "Connecting...";
-        case State::Looking: return "Looking at the files";
+        case State::Connecting: return receiver.relay ? "Connecting through the relay..." : "Connecting...";
+        case State::Looking: return receiver.relay ? "Looking at the files, through the relay" : "Looking at the files";
         case State::Done: return "Has everything";
         case State::Left: return "Left before it was done";
-        case State::Failed: return "Could not connect directly. Another network may work, such as a phone's hotspot.";
+        case State::Failed: return "Could not connect directly. Another network may work, such as a phone's hotspot. " + receiver.ways;
         case State::Receiving: break;
     }
     std::string text = size_text(double(receiver.written)) + " of " + size_text(double(receiver.total));
     if (receiver.speed > 0)
         text += ", " + size_text(receiver.speed) + "/s, " + time_text(double(receiver.total - receiver.written) / receiver.speed);
+    if (receiver.relay) text += ", through the relay, encrypted";
     return text;
 }
 

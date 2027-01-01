@@ -68,6 +68,12 @@ target_compile_definitions(beam_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN
 target_compile_options(beam_core PRIVATE -Wall -Wextra)
 target_link_libraries(beam_core PUBLIC hyperdht PRIVATE datachannel-static cabinet crypt32 dnsapi shell32 ole32 winhttp)
 target_include_directories(beam_core PRIVATE "${BEAM_DATACHANNEL_DIR}/deps/json/include")
+# For tests/link_test.mjs with a local `wrangler dev`. Nothing that a user can set leads links elsewhere: it has to be built in.
+option(BEAM_TEST_SIGNAL "Only for tests: links use a server on this PC, at the port in BEAM_TEST_PORT, without TLS" OFF)
+if(BEAM_TEST_SIGNAL)
+    message(WARNING "This beam.exe is for tests only: its links work on this PC alone.")
+    target_compile_definitions(beam_core PRIVATE BEAM_TEST_SIGNAL)
+endif()
 
 # One program for the window and the command line. The app is plain Win32, because it runs all day: no interface library, no
 # graphics card. It is a console program, so that it works in a terminal; its manifest keeps Windows 11 24H2 and later from

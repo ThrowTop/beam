@@ -20,6 +20,8 @@ struct ShareState {
         uint64_t written = 0;  // On the receiver's disk
         uint64_t total = 0;
         double speed = 0;  // Bytes per second
+        bool relay = false;  // Not directly: through the relay, encrypted
+        std::string ways;    // Why no direct connection was possible: where both sides can be reached
         bool operator==(const Receiver&) const = default;
     };
     std::vector<Receiver> receivers;  // Without those that left before asking for anything
