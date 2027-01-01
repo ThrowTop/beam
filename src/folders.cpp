@@ -41,7 +41,6 @@ constexpr uint64_t kSettle = 700;            // Changes often come in bursts.
 constexpr uint64_t kLongestSettle = 5000;
 constexpr uint64_t kFirstRetry = 2000, kLastRetry = 10 * 60 * 1000;
 constexpr uint64_t kShowEvery = 200;
-constexpr uint64_t kSaveEvery = 64 << 20;    // How much of a file a power cut or a restart can cost.
 constexpr uint64_t kStayAwake = 16 << 20;    // Without a break. Small changes now and then must not keep a PC from sleeping.
 constexpr uint64_t kFileCost = 4096;         // What a file counts for that, however small it is.
 

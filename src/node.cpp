@@ -35,7 +35,8 @@ namespace {
 // every offer with exactly one Have, Stored or Refuse, and the sender waits for it before the next
 // Offer; a Refuse can come at any point after the Offer. The stream already authenticates every byte; the only hash is over the part
 // a resumed file already has, which shows it is still the same file. Both PCs keep it while the bytes pass, so after a lost
-// connection there is next to nothing to read. After a restart of beam both read at the same time, from Checking on.
+// connection there is next to nothing to read. After a restart of beam both read at the same time, from Checking on, and only as
+// much as the receiver noted to be safe on its drive: after a power cut the rest can be there without its contents.
 //
 // Added later, without a new version. A Begin before the first Offer is the plan, everything the sender is going to offer:
 // last u8 (0: more of it follows), total u64, then repeated: size u64, modified u64, length u16, name. Older receivers ignore
@@ -134,6 +135,10 @@ struct Link : std::enable_shared_from_this<Link> {
     std::shared_ptr<beam::Clips::Link> clips;
     Awake awake;               // From the first file until the connection is gone
     std::stop_source hashing;  // The hash that is still wanted
+
+    // Receiving
+    uint64_t saved = 0;  // Noted as safe on the drive, or about to be
+    bool saving = false;
 
     // Receiving: the plan
     bool planned = false;
@@ -867,7 +872,11 @@ struct Node::Impl {
                 const uint64_t offset = reader.u64();
                 if (!reader.complete() || link.state != Link::State::WaitingForBegin) return false;
                 if (offset != 0 && offset != link.hash.size()) return false;
-                if (offset == 0) link.hash = {};
+                if (offset == 0 && link.hash.size() > 0) {
+                    link.hash = {};
+                    delete_part_note(link.partial);
+                }
+                link.saved = offset == 0 ? 0 : std::min(offset, safe_size(link.partial).value_or(0));
                 link.offset = offset;
                 link.state = Link::State::Moving;
                 emit(link, Event::Kind::FileStarted);
@@ -884,6 +893,7 @@ struct Node::Impl {
                 }
                 link.offset += bytes.size();
                 link.hash.add(bytes.data(), bytes.size());
+                if (!link.saving && link.offset - link.saved >= kSaveEvery) save(link);
                 emit(link, Event::Kind::FileProgress);
                 return true;
             }
@@ -989,8 +999,8 @@ struct Node::Impl {
         if (link.resumed && link.resumed->name == link.name && link.resumed->info == link.info) before = std::exchange(link.resumed, std::nullopt);
         std::error_code error;
         fs::create_directories(link.partial.parent_path(), error);
-        link.file = File::open_write(link.partial);
-        if (!link.file) return refuse(link, last_error_text(GetLastError()));
+        link.file = File::open_write(link.partial, true);  // save() has it open too.
+        if (!link.file || !link.file.lock()) return refuse(link, last_error_text(GetLastError()));
         uint64_t present = link.file.info().value_or(FileInfo{}).size;
         if (present > link.info.size) present = 0;
         const fs::space_info space = fs::space(folder, error);
@@ -999,6 +1009,7 @@ struct Node::Impl {
         // Known, when the partial file is exactly as we left it.
         const bool known = before && before->hash.size() == present && before->stamp && before->stamp == link.file.stamp();
         link.hash = known ? before->hash : Hasher();
+        if (!known) present = std::min(present, safe_size(link.partial).value_or(present));  // No note: a small one, or from beam 0.1.5
         if (known || present == 0) return accept(link);
         emit_checking(link, present);
         if (link.planned) write(link, Writer(Type::Checking).u64(present));
@@ -1014,12 +1025,25 @@ struct Node::Impl {
         write(link, Writer(Type::Accept).u64(link.hash.size()).bytes(hash.data(), hash.size()));
     }
 
+    void save(Link& link) {
+        link.saved = link.offset;
+        link.saving = true;
+        in_background(&loop, [part = link.partial, entry = Entry{link.name, link.info}, size = link.offset] { return save_part(part, entry, size); },
+                      [link = link.shared_from_this(), part = link.partial](bool) {
+            link->saving = false;
+            if (file_info(part)) return;
+            delete_part_note(part);  // It was finished meanwhile.
+            RemoveDirectoryW(part.parent_path().c_str());
+        });
+    }
+
     void store(Link& link) {
         link.file.set_modified(link.info.modified);
         link.file.close();
         link.state = Link::State::Idle;
         const fs::path stored = move_into_place(link.partial, link.target);
         if (stored.empty()) return refuse(link, last_error_text(GetLastError()));
+        if (link.info.size >= kSaveEvery) delete_part_note(link.partial);
         RemoveDirectoryW(link.partial.parent_path().c_str());  // Fails while other partial files are there.
         write(link, Writer(Type::Stored));
         emit(link, Event::Kind::FileDone, to_utf8(stored.native()));

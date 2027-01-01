@@ -224,6 +224,12 @@ bool File::set_modified(uint64_t filetime) {
     return SetFileTime(handle_, nullptr, nullptr, &time);
 }
 
+bool File::lock() {
+    OVERLAPPED far_away{};  // Behind the end of any file, so that it stops nothing but the next lock.
+    far_away.OffsetHigh = 0x7fff'ffff;
+    return LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &far_away) || GetLastError() != ERROR_LOCK_VIOLATION;
+}
+
 bool File::flush() { return FlushFileBuffers(handle_); }
 
 void File::close() {

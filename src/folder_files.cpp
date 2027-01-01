@@ -280,6 +280,12 @@ void delete_part(const fs::path& part) {
 
 void delete_part_note(const fs::path& part) { DeleteFileW(note_path(part).c_str()); }
 
+std::optional<uint64_t> safe_size(const fs::path& part) {
+    const std::string text = read_all(note_path(part)).value_or("");
+    std::string_view rest = text;
+    return take_number(rest);
+}
+
 bool keeps_exact_times(const fs::path& folder) {
     const fs::path path = folder / L"time.part";
     constexpr uint64_t kTime = 133'000'000'012'345'677;

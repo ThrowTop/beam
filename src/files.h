@@ -75,6 +75,7 @@ public:
     long long read(void* data, size_t size);  // -1 on failure.
     bool write(const void* data, size_t size);
     bool set_modified(uint64_t filetime);
+    bool lock();   // False while another handle has locked it. Keeps nobody out who does not ask.
     bool flush();  // Waits until the drive has it, so that not even a power cut takes it away.
     void close();
 

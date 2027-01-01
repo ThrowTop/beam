@@ -81,6 +81,8 @@ bool save_part(const std::filesystem::path& part, const Entry& entry, uint64_t s
 std::map<std::filesystem::path, Entry> load_parts(const std::filesystem::path& root);  // Deletes those without a note.
 void delete_part(const std::filesystem::path& part);
 void delete_part_note(const std::filesystem::path& part);
+std::optional<uint64_t> safe_size(const std::filesystem::path& part);  // What its note says, if there is one
+constexpr uint64_t kSaveEvery = 64 << 20;  // How much of a file a power cut or a restart can cost.
 
 // Whether a file there keeps the time it is given. A USB stick rounds it, and every file would look changed.
 bool keeps_exact_times(const std::filesystem::path& folder);
