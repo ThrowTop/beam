@@ -39,6 +39,7 @@ namespace {
 // last u8 (0: more of it follows), total u64, then repeated: size u64, modified u64, length u16, name. Older receivers ignore
 // it. Only a sender that sent one gets Full or, for an Offer, Checking.
 // Verify is answered with Checking and then Sum, or with Refuse. An older receiver hangs up.
+// Cancel can carry a byte: 1 when the owner cancelled the whole send. The connection ends after it.
 constexpr uint8_t kVersion = 1;
 enum class Type : uint8_t {
     Offer = 1,   // version u8, size u64, modified u64, name (UTF-8)
@@ -328,12 +329,12 @@ struct Node::Impl {
             calls.swap(invite_calls);
             stopping = stop_requested;
         }
-        if (stopping) return;
         for (auto& job : added) {
             jobs.push_back(job);
-            connect(job, {});
+            if (!stopping) connect(job, {});
         }
         for (const uint64_t id : removed) cancel_job(id);
+        if (stopping) return;
         if (wanted) folders->set(std::move(*wanted));
         for (const Key& id : syncs) folders->sync(id);
         if (clip_peers) clips->set(*clip_peers);
@@ -352,8 +353,11 @@ struct Node::Impl {
         stop_retry(*job);
         for (const auto& link : links) {
             if (link->job != job) continue;
+            // It goes out after the data that is on its way already.
+            if (!job->verify && link->state != Link::State::Ending) write(*link, Writer(Type::Cancel).u8(1));
             link->state = Link::State::Ending;
             link->file.close();
+            link->hashing.request_stop();
             hyperdht_stream_close(link->stream);
         }
     }
@@ -794,7 +798,7 @@ struct Node::Impl {
                 return true;
             case Type::Cancel:
                 if (link.state == Link::State::Idle) return true;
-                refuse(link, "the other PC stopped sending it");
+                refuse(link, reader.u8() == 1 ? "it was cancelled on the other PC" : "the other PC stopped sending it");
                 return true;
             default:
                 return false;
