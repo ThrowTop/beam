@@ -233,7 +233,8 @@ def power_cut():
     source = make(a.root / "big.bin", 1 << 30)
     b.receive()
     sender = subprocess.Popen(a.args("send", "b", source), stdout=subprocess.PIPE, encoding="utf8")
-    while not any(p.stat().st_size > 200 << 20 for p in (b.inbox / ".beam").glob("*.part")):
+    # A slow drive, as GitHub's, takes a while until the first note.
+    while not (any(p.stat().st_size > 200 << 20 for p in (b.inbox / ".beam").glob("*.part")) and list((b.inbox / ".beam").glob("*.safe"))):
         assert sender.poll() is None, b.text()
         time.sleep(0.02)
     b.kill()
