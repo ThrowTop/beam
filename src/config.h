@@ -57,6 +57,15 @@ struct SavedLink {
 bool save_link(const std::filesystem::path& home, const SavedLink& link);
 std::vector<SavedLink> load_links(const std::filesystem::path& home);  // Oldest first
 void delete_link(const std::filesystem::path& home, const std::array<uint8_t, 16>& number);
+// A send of the app that is not finished: it goes on after a restart.
+struct SavedSend {
+    std::array<uint8_t, 16> number{};  // Random
+    Key peer{};
+    std::vector<SourceFile> files;
+};
+bool save_send(const std::filesystem::path& home, const SavedSend& send);
+std::vector<SavedSend> load_sends(const std::filesystem::path& home);  // Oldest first
+void delete_send(const std::filesystem::path& home, const std::array<uint8_t, 16>& number);
 
 // A code is a public key as 64 hexadecimal digits.
 std::string to_code(const Key& key);

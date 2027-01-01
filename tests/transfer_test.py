@@ -8,18 +8,23 @@ BEAM, WORK = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).reso
 SPEED_MB = int(sys.argv[3]) if len(sys.argv) > 3 else 512
 
 
+everybody = []
+
+
 class Pc:
     def __init__(self, scenario, name):
         self.root = WORK / scenario / name
         self.root.mkdir(parents=True)
         self.name, self.inbox = name, self.root / "inbox"
         self.log = self.root / "receive.log"
-        self.receiver = None
+        self.receiver, self.app, self.thread = None, None, threading.get_ident()
+        everybody.append(self)
+        self.beam = BEAM
         self.run("folder", self.inbox)
         self.code = self.run("code").stdout.strip()
 
     def args(self, *args):
-        return [str(BEAM), "--home", str(self.root / "home"), *map(str, args)]
+        return [str(self.beam), "--home", str(self.root / "home"), *map(str, args)]
 
     def run(self, *args, timeout=60):
         return subprocess.run(self.args(*args), capture_output=True, encoding="utf8", timeout=timeout)
@@ -39,9 +44,10 @@ class Pc:
             time.sleep(0.05)
 
     def kill(self):
-        if self.receiver:
-            self.receiver.kill()
-            self.receiver.wait()
+        for process in (self.receiver, self.app):
+            if process:
+                process.kill()
+                process.wait()
 
 
 def pcs(scenario, pair=True):
@@ -119,7 +125,7 @@ def resume():
     assert part < source.stat().st_size, "finished before the kill"
     b.receive()
     out = sender.communicate(timeout=120)[0]
-    assert sender.returncode == 0 and "continuing at" in out and out.count("Checking what arrived before of big.bin") == 2, out  # There, then here
+    assert sender.returncode == 0 and "continuing at" in out and out.count("Checking what arrived before of big.bin") == 1, out
     assert "Checking what arrived before of big.bin" in b.text(), b.text()
     assert digest(source) == digest(b.inbox / "big.bin")
     print(f"resume: killed at {part >> 20} MiB\n{out}")
@@ -180,6 +186,97 @@ def verify():
         assert f"{name}: {reason}" in bad.stdout, bad.stdout
     assert "Failed" not in b.text(), b.text()
     b.kill()
+
+
+def app_restart():
+    """The app ends in the middle of a send, and while the other PC is off: both sends go on when it starts again."""
+    a, b = pcs("app")
+    big, tree = make(a.root / "big.bin", 1 << 30), a.root / "photos é"
+    make(tree / "sub" / "one.bin", 70_000)
+    gone = make(a.root / "gone.bin", 5)
+    saved = a.root / "home" / "sends"
+    def app(*args):
+        return subprocess.Popen(a.args(*args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def start():
+        a.app = app("--background")
+        time.sleep(2)
+    def wait(what, timeout=60):
+        end = time.time() + timeout
+        while not what():
+            assert time.time() < end, b.text()
+            time.sleep(0.02)
+    b.receive()
+    start()
+    app("--send", "b", big).wait(10)
+    wait(lambda: any(p.stat().st_size > 100 << 20 for p in (b.inbox / ".beam").glob("*.part")))
+    a.kill()
+    b.kill()
+    assert len(list(saved.iterdir())) == 1 and not (b.inbox / "big.bin").exists(), "finished before the kill"
+    start()
+    app("--send", "b", tree, gone).wait(10)
+    wait(lambda: len(list(saved.iterdir())) == 2)
+    a.kill()
+    gone.unlink()
+    start()
+    b.receive()
+    wait(lambda: not list(saved.iterdir()), 90)
+    a.kill()
+    assert digest(big) == digest(b.inbox / "big.bin") and "continuing at" in b.text(), b.text()
+    assert digest(tree / "sub" / "one.bin") == digest(b.inbox / tree.name / "sub" / "one.bin") and not (b.inbox / "gone.bin").exists()
+    b.kill()
+
+
+def power_cut():
+    """The receiver's drive lost what was not flushed yet: the length of the file is right, its end is not."""
+    a, b = pcs("power")
+    source = make(a.root / "big.bin", 1 << 30)
+    b.receive()
+    sender = subprocess.Popen(a.args("send", "b", source), stdout=subprocess.PIPE, encoding="utf8")
+    while not any(p.stat().st_size > 200 << 20 for p in (b.inbox / ".beam").glob("*.part")):
+        assert sender.poll() is None, b.text()
+        time.sleep(0.02)
+    b.kill()
+    part, note = next((b.inbox / ".beam").glob("*.part")), next((b.inbox / ".beam").glob("*.safe"))
+    safe, size = int(note.read_text("utf8").split()[0]), part.stat().st_size
+    assert 64 << 20 <= safe < size < source.stat().st_size, (safe, size)
+    with open(part, "r+b") as f:
+        f.seek(safe)
+        f.write(bytes(size - safe))
+    b.receive()
+    out = sender.communicate(timeout=120)[0]
+    begins = [line for line in b.text().splitlines() if "continuing at" in line]
+    assert sender.returncode == 0 and digest(source) == digest(b.inbox / "big.bin"), out
+    assert len(begins) == 1 and f"continuing at {safe / 1e6:.1f} MB" in begins[0], (safe, begins)
+    assert not (b.inbox / ".beam").exists(), "partial files left"
+    b.kill()
+
+
+def with_older(new_sends):
+    """beam 0.1.5 on one side: many small files and a lost connection."""
+    a, b = pcs("old-receives" if new_sends else "old-sends")
+    (b if new_sends else a).beam = pathlib.Path(os.environ["OLD"])
+    tree = a.root / "many"
+    for i in range(400):
+        make(tree / f"{i}.bin", i * 37)
+    big = make(a.root / "big.bin", 600 << 20)
+    b.receive()
+    sent = a.run("send", "b", tree)
+    assert sent.returncode == 0 and sent.stdout.count("Done: ") == 400, sent.stdout[-2000:]
+    assert all(digest(tree / f"{i}.bin") == digest(b.inbox / "many" / f"{i}.bin") for i in range(400))
+    sender = subprocess.Popen(a.args("send", "b", big), stdout=subprocess.PIPE, encoding="utf8")
+    while not any(p.stat().st_size > 50 << 20 for p in (b.inbox / ".beam").glob("*.part")):
+        assert sender.poll() is None, b.text()
+        time.sleep(0.02)
+    b.kill()
+    b.receive()
+    out = sender.communicate(timeout=120)[0]
+    assert sender.returncode == 0 and "continuing at" in out and digest(big) == digest(b.inbox / "big.bin"), out
+    assert not (b.inbox / ".beam").exists(), "partial files left"
+    b.kill()
+
+
+def older_receives(): with_older(True)
+def older_sends(): with_older(False)
 
 
 def stranger():
@@ -288,14 +385,20 @@ failed = []
 def attempt(test):
     start = time.time()
     try:
-        test()
+        try:
+            test()
+        finally:  # A test that failed leaves its PCs running.
+            for pc in everybody:
+                if pc.thread == threading.get_ident(): pc.kill()
         print(f"PASSED {test.__name__} ({time.time() - start:.0f} s)", flush=True)
     except Exception:
         failed.append(test.__name__)
         print(f"FAILED {test.__name__}\n{traceback.format_exc()}", flush=True)
 
 
-tests = [folder, resume, full, verify, stranger, for_programs]
+tests = [folder, resume, full, verify, stranger, for_programs, app_restart, power_cut]
+if "OLD" in os.environ:  # The path of beam.exe 0.1.5
+    tests += [older_receives, older_sends]
 if len(sys.argv) > 4:  # Only these
     tests = [test for test in tests if test.__name__ in sys.argv[4:]]
 if SPEED_MB:

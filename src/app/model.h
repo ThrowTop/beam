@@ -138,6 +138,8 @@ public:
 private:
     void collect_files(std::vector<std::string> paths, std::function<void(std::vector<SourceFile>)> then);
     bool add_link(SavedLink link);
+    void continue_send(SavedSend send);
+    void forget_send(uint64_t transfer);
     void show(const TransferRow& row);
     void notify(const TransferRow& row);
     void change(const std::function<void(Config&)>& edit);
@@ -180,6 +182,7 @@ private:
     struct Sent {
         Key peer;
         std::vector<std::string> paths;
+        std::optional<std::array<uint8_t, 16>> saved{};  // Until it ended: its number in the settings, from where it goes on after a restart
     };
     std::map<uint64_t, Sent> sent_;  // By TransferRow::id, while the row is there
     std::vector<uint64_t> cancelled_;

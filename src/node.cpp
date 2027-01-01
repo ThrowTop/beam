@@ -669,7 +669,8 @@ struct Node::Impl {
             case Type::Checking: {
                 const uint64_t size = reader.u64();
                 if (!reader.complete() || link.state != Link::State::Offered || size > link.info.size) return false;
-                check(link, verify ? link.info.size : size);  // Both PCs read it at the same time.
+                emit_checking(link, verify ? link.info.size : size);  // Also when we know our half: the other PC reads for a while.
+                check(link, verify ? link.info.size : size, true);    // Both PCs read it at the same time.
                 return true;
             }
             case Type::Sum:
@@ -687,7 +688,7 @@ struct Node::Impl {
                     begin_sending(link, {});
                     return true;
                 }
-                if (!checking) check(link, offset);  // No Checking came: it is an older beam, or knew the hash.
+                if (!checking) check(link, offset, false);  // No Checking came: it is an older beam, or knew the hash.
                 else if (offset != link.checked) return false;
                 link.theirs = theirs;
                 compare(link);
@@ -721,13 +722,13 @@ struct Node::Impl {
     }
 
     // Our half of the comparison. Only what was not read before is read.
-    void check(Link& link, uint64_t size) {
+    void check(Link& link, uint64_t size, bool said) {
         const Job& job = *link.job;
         Hasher from;
         if (link.stamp && link.stamp == job.stamp)
             for (const Hasher& point : job.points)
                 if (point.size() <= size) from = point;
-        if (from.size() == 0) emit_checking(link, size);
+        if (!said && from.size() == 0) emit_checking(link, size);
         link.checked = size;
         hash_file(link, job.verify ? std::move(link.file) : File::open_read(job.files[job.index].path), size, from, [this, &link](std::optional<Hasher> hash) {
             link.hashed = true;

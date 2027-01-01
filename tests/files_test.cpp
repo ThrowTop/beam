@@ -111,6 +111,18 @@ int main() {
         check(links.size() == 2 && links[0].number == one.number && links[1].number == two.number && std::ranges::equal(links[0].files, one.files, same), "links after a restart, oldest first");
         beam::delete_link(home, one.number);
         check(beam::load_links(home).size() == 1, "a stopped link is forgotten");
+
+        const beam::SavedSend send{{7}, {9, 8}, one.files};
+        check(beam::load_sends(home).empty() && beam::save_send(home, send), "save a send");
+        const std::string peer = beam::to_code(send.peer);
+        for (const std::string& text : {std::string(), peer, peer + "\n", peer + "\nx\n", peer + " 1 2 a|C:\\a\n", peer.substr(1) + "\n1 2 a|C:\\a\n", std::string("1 2 a|C:\\a\n")}) {
+            beam::write_all(home / "sends" / "0a000000000000000000000000000000.txt", text);
+            check(beam::load_sends(home).size() == 1, "a broken send is left out");
+        }
+        const auto sends = beam::load_sends(home);
+        check(sends.size() == 1 && sends[0].number == send.number && sends[0].peer == send.peer && std::ranges::equal(sends[0].files, send.files, same), "a send after a restart");
+        beam::delete_send(home, send.number);
+        check(beam::load_sends(home).empty() && beam::load_links(home).size() == 1, "a finished send is forgotten");
     }
     {
         // Downloads of shared folders, over a restart.

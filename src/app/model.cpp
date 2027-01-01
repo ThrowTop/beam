@@ -102,12 +102,15 @@ bool Model::start(Config config, bool test, std::string& error) {
     preferences_changed();
     announce();
     folders_changed();
-    std::thread([this, home = config_->home()] {  // Links from before
+    std::thread([this, home = config_->home()] {  // Links and sends from before
         std::vector<SavedLink> links = load_links(home);
-        if (links.empty()) return;
-        shell::post([this, links = std::move(links)]() mutable {
+        std::vector<SavedSend> sends = load_sends(home);
+        if (links.empty() && sends.empty()) return;
+        shell::post([this, links = std::move(links), sends = std::move(sends)]() mutable {
             for (SavedLink& link : links)
                 if (node_) add_link(std::move(link));
+            for (SavedSend& send : sends)
+                if (node_) continue_send(std::move(send));
         });
     }).detach();
     peers_changed();  // And writes the menu: beam may have moved, or be a new version.
@@ -211,7 +214,13 @@ void Model::invited(const InviteEvent& event) {
 
 void Model::unpair(const std::string& name) {
     config_->reload();
-    if (const Peer* peer = config_->find(name)) stop_asking(peer->key);
+    if (const Peer* peer = config_->find(name)) {
+        stop_asking(peer->key);
+        std::vector<uint64_t> running;
+        for (const auto& [id, sent] : sent_)
+            if (sent.peer == peer->key && sent.saved) running.push_back(id);
+        for (const uint64_t id : running) cancel(id);
+    }
     if (!config_->unpair(name) || !config_->save()) return;
     peers_changed();
 }
@@ -451,13 +460,37 @@ void Model::collect_files(std::vector<std::string> paths, std::function<void(std
 }
 
 void Model::send(const Key& peer, std::vector<std::string> paths) {
-    collect_files(paths, [this, peer, paths](std::vector<SourceFile> files) { sent_[node_->send(peer, std::move(files))] = {peer, paths}; });
+    collect_files(paths, [this, peer, paths](std::vector<SourceFile> files) {
+        SavedSend send{{}, peer, std::move(files)};
+        randombytes_buf(send.number.data(), send.number.size());
+        save_send(config_->home(), send);  // If that fails, only a restart ends it.
+        sent_[node_->send(peer, std::move(send.files))] = {peer, paths, send.number};
+    });
+}
+
+void Model::continue_send(SavedSend send) {
+    if (!config_->find(send.peer)) return delete_send(config_->home(), send.number);
+    // What was dropped: "C:\\x\\photos" for "photos/sub/a.jpg".
+    std::vector<std::string> paths;
+    for (const SourceFile& file : send.files) {
+        std::filesystem::path item = file.path;
+        for (auto depth = std::ranges::count(file.name, '/'); depth > 0; --depth) item = item.parent_path();
+        if (std::string path = to_utf8(item.native()); paths.empty() || paths.back() != path) paths.push_back(std::move(path));
+    }
+    sent_[node_->send(send.peer, std::move(send.files))] = {send.peer, std::move(paths), send.number};
+}
+
+void Model::forget_send(uint64_t transfer) {
+    const auto it = sent_.find(transfer);
+    if (it == sent_.end() || !it->second.saved) return;
+    delete_send(config_->home(), *it->second.saved);
+    it->second.saved.reset();
 }
 
 void Model::verify(uint64_t transfer) {
     const auto it = sent_.find(transfer);
     if (it == sent_.end()) return;
-    const Sent sent = std::move(it->second);
+    const Sent sent{it->second.peer, std::move(it->second.paths)};
     sent_.erase(it);
     std::erase_if(rows, [&](const TransferRow& row) { return row.id == transfer; });
     changed();
@@ -635,6 +668,7 @@ void Model::copy(const std::string& text) {
 
 void Model::cancel(uint64_t transfer) {
     node_->cancel(transfer);
+    forget_send(transfer);
     sent_.erase(transfer);
     cancelled_.push_back(transfer);  // An update can still be on its way here.
     std::erase_if(rows, [&](const TransferRow& row) { return row.id == transfer; });
@@ -651,6 +685,7 @@ void Model::clear_finished() {
 }
 
 void Model::show(const TransferRow& row) {
+    if (row.status == TransferRow::Status::Done || row.status == TransferRow::Status::Failed) forget_send(row.id);
     if (std::ranges::contains(cancelled_, row.id)) return;
     const auto it = std::ranges::find(rows, row.id, &TransferRow::id);
     if (it != rows.end()) *it = row;

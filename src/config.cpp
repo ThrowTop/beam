@@ -138,55 +138,87 @@ LinkKey Config::link_key(const std::array<uint8_t, 16>& number) const {
 
 namespace {
 
-fs::path link_path(const fs::path& home, const std::array<uint8_t, 16>& number) { return home / L"links" / (to_wide(half_code(number)) + L".txt"); }
+// A list of files in `home`\links or `home`\sends, one file each: perhaps a first line, then lines of
+// "<size> <modified> <name>|<path>"; no name in Windows has a "|".
+fs::path list_path(const fs::path& home, const wchar_t* folder, const std::array<uint8_t, 16>& number) {
+    return home / folder / (to_wide(half_code(number)) + L".txt");
+}
+
+bool save_list(const fs::path& path, std::string text, const std::vector<SourceFile>& files) {
+    for (const SourceFile& file : files)
+        text += std::to_string(file.size) + " " + std::to_string(file.modified) + " " + file.name + "|" + to_utf8(file.path.native()) + "\n";
+    std::error_code code;
+    fs::create_directories(path.parent_path(), code);
+    return write_all(path, text);
+}
+
+// Nothing when one line cannot be read: the receivers of a link ask for files by their place in the list.
+std::optional<std::vector<SourceFile>> files_from(std::string_view text) {
+    std::vector<SourceFile> files;
+    while (!text.empty()) {
+        const size_t stop = text.find('\n');
+        if (stop == std::string_view::npos) return std::nullopt;
+        const std::string_view line = text.substr(0, stop);
+        text.remove_prefix(stop + 1);
+        SourceFile file;
+        const char* const last = line.data() + line.size();
+        const auto size = std::from_chars(line.data(), last, file.size);
+        const auto modified = size.ptr == last ? size : std::from_chars(size.ptr + 1, last, file.modified);
+        const size_t name = size_t(modified.ptr - line.data()) + 1, bar = line.find('|');
+        if (size.ec != std::errc{} || modified.ec != std::errc{} || bar == std::string_view::npos || name >= bar) return std::nullopt;
+        file.name = line.substr(name, bar - name);
+        file.path = to_wide(line.substr(bar + 1));
+        if (file.path.empty()) return std::nullopt;
+        files.push_back(std::move(file));
+    }
+    if (files.empty()) return std::nullopt;
+    return files;
+}
+
+struct SavedList {
+    std::array<uint8_t, 16> number{};
+    std::string text;
+    uint64_t modified = 0;
+};
+std::vector<SavedList> load_lists(const fs::path& folder) {  // Oldest first
+    std::vector<SavedList> lists;
+    std::error_code code;
+    for (fs::directory_iterator it(folder, code), end; !code && it != end; it.increment(code))
+        if (const auto number = it->path().extension() == L".txt" ? from_half_code(to_utf8(it->path().stem().native())) : std::nullopt)
+            lists.push_back({*number, read_all(it->path()).value_or(""), file_info(it->path()).value_or(FileInfo{}).modified});
+    std::ranges::stable_sort(lists, {}, &SavedList::modified);
+    return lists;
+}
 
 }  // namespace
 
-// Lines of "<size> <modified> <name>|<path>"; no name in Windows has a "|".
-bool save_link(const fs::path& home, const SavedLink& link) {
-    std::string text;
-    for (const SourceFile& file : link.files)
-        text += std::to_string(file.size) + " " + std::to_string(file.modified) + " " + file.name + "|" + to_utf8(file.path.native()) + "\n";
-    std::error_code code;
-    fs::create_directories(home / L"links", code);
-    return write_all(link_path(home, link.number), text);
-}
+bool save_link(const fs::path& home, const SavedLink& link) { return save_list(list_path(home, L"links", link.number), {}, link.files); }
 
 std::vector<SavedLink> load_links(const fs::path& home) {
-    std::vector<std::pair<uint64_t, SavedLink>> found;
-    std::error_code code;
-    for (fs::directory_iterator it(home / L"links", code), end; !code && it != end; it.increment(code)) {
-        const auto number = it->path().extension() == L".txt" ? from_half_code(to_utf8(it->path().stem().native())) : std::nullopt;
-        if (!number) continue;
-        SavedLink link{*number, {}};
-        const std::string text = read_all(it->path()).value_or("");
-        // The receivers ask for files by their place in the list, so one that cannot be read makes all of it useless.
-        bool whole = !text.empty();
-        for (size_t at = 0; whole && at < text.size();) {
-            const size_t stop = std::min(text.find('\n', at), text.size());
-            const std::string_view line(text.data() + at, stop - at);
-            at = stop + 1;
-            SourceFile file;
-            const char* const last = line.data() + line.size();
-            const auto size = std::from_chars(line.data(), last, file.size);
-            const auto modified = size.ptr == last ? size : std::from_chars(size.ptr + 1, last, file.modified);
-            const size_t name = size_t(modified.ptr - line.data()) + 1, bar = line.find('|');
-            whole = size.ec == std::errc{} && modified.ec == std::errc{} && bar != std::string_view::npos && name < bar && stop < text.size();
-            if (!whole) break;
-            file.name = line.substr(name, bar - name);
-            file.path = to_wide(line.substr(bar + 1));
-            whole = !file.path.empty();
-            link.files.push_back(std::move(file));
-        }
-        if (whole) found.emplace_back(file_info(it->path()).value_or(FileInfo{}).modified, std::move(link));
-    }
-    std::ranges::stable_sort(found, {}, [](const auto& one) { return one.first; });
     std::vector<SavedLink> links;
-    for (auto& [time, link] : found) links.push_back(std::move(link));
+    for (const SavedList& list : load_lists(home / L"links"))
+        if (auto files = files_from(list.text)) links.push_back({list.number, std::move(*files)});
     return links;
 }
 
-void delete_link(const fs::path& home, const std::array<uint8_t, 16>& number) { DeleteFileW(link_path(home, number).c_str()); }
+void delete_link(const fs::path& home, const std::array<uint8_t, 16>& number) { DeleteFileW(list_path(home, L"links", number).c_str()); }
+
+bool save_send(const fs::path& home, const SavedSend& send) {
+    return save_list(list_path(home, L"sends", send.number), to_code(send.peer) + "\n", send.files);
+}
+
+std::vector<SavedSend> load_sends(const fs::path& home) {
+    std::vector<SavedSend> sends;
+    for (const SavedList& list : load_lists(home / L"sends")) {
+        const std::string_view text = list.text;
+        const auto peer = text.size() > 64 && text[64] == '\n' ? from_code(text.substr(0, 64)) : std::nullopt;
+        auto files = peer ? files_from(text.substr(65)) : std::nullopt;
+        if (files) sends.push_back({list.number, *peer, std::move(*files)});
+    }
+    return sends;
+}
+
+void delete_send(const fs::path& home, const std::array<uint8_t, 16>& number) { DeleteFileW(list_path(home, L"sends", number).c_str()); }
 
 FolderCode Config::code_for(const std::array<uint8_t, 16>& number, const fs::path& path) const {
     const std::string name = to_utf8((path.has_filename() ? path : path.parent_path()).filename().native());
