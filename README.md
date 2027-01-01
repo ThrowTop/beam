@@ -208,7 +208,7 @@ Windows 10 or 11, x64. Before Windows 11 24H2, a black window can flash up for a
 - Both PCs have to be on. There is no server that keeps your files in between.
 - Between your PCs, beam connects directly or not at all. Some VPNs, mobile and company networks do not allow that:
   `beam diagnose laptop` says what yours does, and why the last transfers were as fast as they were.
-- A link connects directly too. Only where no direct way exists, a download of up to 90 MB goes through a relay on Cloudflare. It is
+- A link connects directly too. Only where no direct way exists, a download of up to 1 GB goes through a relay on Cloudflare. It is
   encrypted from end to end: Cloudflare sees IP addresses, times and sizes, but never names or contents. The relay has a small
   allowance for each day.
 - As with anything peer-to-peer, the two sides can see each other's IP address.

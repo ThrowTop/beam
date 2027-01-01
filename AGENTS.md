@@ -8,7 +8,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   interface library and no graphics card (owner). Threads wait on Windows: no polling, no
   timers of our own. The window exists only while it is open. What loads Explorer's libraries (file
   dialogs, shortcuts, opening folders) runs in a second `beam` that ends right after (`shell::run_self`).
-  After a change, measure an idle `beam --background`: about 6 MB private, 8 threads, 5 wakeups/s.
+  In the background it takes about 6 MB private, 8 threads and 5 wakeups/s. Never run idle tests (owner: a waste of time).
 - The window looks like throwtop.dev, not like Windows (owner): near-black, one light from above, square
   edges, dashed places to drop files, Barlow, one orange. Always dark. Colours are at the top of `window.cpp`.
 - The network is our copy of hyperdht-cpp in `C:\custom\repos\hyperdht-cpp`: we maintain and fix it
@@ -16,7 +16,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   It is LGPL-3.0. beam carries our changes as `cmake/hyperdht-cpp.patch`, for everybody else and for the
   license: after a commit there, make it again (`git diff --binary <commit in dev.ps1> main`).
   beam's node stays ephemeral (`ephemeral = 2`): otherwise it becomes a full member of the DHT after 20
-  minutes and strangers' lookups wake it 70 times a second. Measure idle use after 25 minutes too.
+  minutes and strangers' lookups wake it 70 times a second.
 - `src/`: `node` (connections and the transfer protocol, on its own thread), `folders` (shared folders: watching,
   serving and copying), `folder_files` (their names, lists and moves on disk), `wire` (reading and writing messages),
   `tunnel` (carries `ssh` to a paired PC), `invite` (pairing with a code), `clips` (the shared clipboard's connections), `clip_image` (its pictures),
@@ -92,7 +92,7 @@ users. Read `docs/handoff.md` when a session starts and rewrite it before it end
   and its signalling a free Cloudflare Worker, `beam-signal`. Work on beam may change the page in `beam/` there
   (owner), by that repository's `AGENTS.md` and `SITE.md`; when beam changes, check that the page still says the truth. Installed copies of beam outlive a page
   version: a change to their messages must keep working with the other side's old version.
-- The relay (owner): only for links, only where no direct connection is possible, only small downloads, and it must never be able to cost
+- The relay (owner): only for links, only where no direct connection is possible, only downloads of up to 1 GB, and it must never be able to cost
   money, whoever abuses it. So it is in `beam-signal`, on Cloudflare's free plan, which stops with an error and never bills, and the
   Worker itself keeps to hard limits (the head of its `signal.js` has the arithmetic). Never TURN, a paid plan, or anything else that
   is billed by use. `beam.exe` built with `BEAM_TEST_SIGNAL` uses a server on this PC; never release one.

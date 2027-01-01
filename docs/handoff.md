@@ -88,7 +88,7 @@ Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated
 - **Links** at 200 ms: 10 MB/s instead of 2.7. With 0.1 % loss they stay at about 1 to 2 MB/s. The library's HighSpeed mode (`congestionControlModule = 1`) was
   often 4 to 8 times faster there, but 37 % slower on a clean fast line, so it is not used.
 - **The page** notices a lost connection after 3 s, keeps trying during a download, and has "Details" that say how or why not it is connected.
-- **The relay** for links (owner, 2027-01-01: only if it can never cost money): downloads of up to 90 MB where no direct way exists, after about 17 s of trying, or at once when a browser has no WebRTC. At most
+- **The relay** for links (owner, 2027-01-01: only if it can never cost money): downloads of up to 1 GB, 10 GB a day for everybody together, where no direct way exists, after about 17 s of trying, or at once when a browser has no WebRTC. At most
   17 % of the free plan's requests a day, whatever somebody does. Somebody who opens connections all day can still use up the free plan: then links do not work until
   midnight UTC, but nothing is billed.
 - **Two phones** (owner: the case the relay is for): the sender's page comes back at once when it is seen again, keeps the screen on while it waits, and has
@@ -98,7 +98,7 @@ Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated
 To bring it out, in this order: the owner tries `build/release/beam.exe` on both PCs; looks in the Cloudflare dashboard that the Workers plan is Free and Argo Smart
 Routing is off; then the Worker (`bun run deploy` in `worker/`), the site, hyperdht-cpp stays local (beam carries the patch), and a release of beam.
 
-Two PCs of the owner that are both on mobile networks still cannot connect, if both hide their ports. A link of up to 90 MB is the way around it. IPv6 would
+Two PCs of the owner that are both on mobile networks still cannot connect, if both hide their ports. A link of up to 1 GB is the way around it. IPv6 would
 help more, but the DHT only knows IPv4: a large change.
 
 ## Not tested
@@ -110,7 +110,7 @@ help more, but the DHT only knows IPv4: a large change.
 - A power cut during a shared folder's copy: the test only breaks what was not flushed.
 
 - Pairing with a code between two PCs on different networks: tried on one PC only.
-- The shared clipboard with the real clipboards of two PCs, after sleep, and its idle use after 25 minutes.
+- The shared clipboard with the real clipboards of two PCs, and after sleep.
 - beam between two PCs on different networks after pairing. Two mobile networks, where it may well fail.
 - A finished download in Safari: whether the files reach the Files app. Links in Firefox.
 - In the app: the file and folder dialogs, "Received files" and "Show", the start at sign-in

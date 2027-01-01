@@ -10,6 +10,7 @@
 // Needs playwright-core (npm install playwright-core) next to the work folder or in NODE_PATH, and
 // its Chromium (npx playwright-core install chromium-headless-shell),
 // or BROWSER=<path of a Chromium>. ONLY=<start of a name>|<another> runs some of the tests.
+// FULL=1 with SITE: only one download of nearly 1 GB through the relay, with its real limit.
 // OLD=1: beam.exe is 0.1.4 or older. MANY=1 adds a folder of 5,000 files. For example, in build/link-test:
 //   npm install playwright-core && mkdir work && node ../../tests/link_test.mjs ../release/beam.exe work
 import { spawn, spawnSync } from "node:child_process";
@@ -42,7 +43,7 @@ const shares = [];
 if (site) {
   const serve = (folder, tool, args, env) => shares.push(spawn(process.execPath, [path.join(site, folder, "node_modules", tool), ...args], { cwd: path.join(site, folder), env: { ...process.env, ...env }, stdio: "ignore" }));
   for (const [number, budget] of [[1, 1e10], [2, 0]]) {
-    serve("worker", "wrangler/bin/wrangler.js", ["dev", "--port", `829${number}`, "--inspector-port", "0", "--persist-to", path.join(work, `server ${number}`), "--var", `TEST_RELAY_DAILY:${budget}`]);
+    serve("worker", "wrangler/bin/wrangler.js", ["dev", "--port", `829${number}`, "--inspector-port", "0", "--persist-to", path.join(work, `server ${number}`), "--var", `TEST_RELAY_DAILY:${budget}`, ...(process.env.FULL ? [] : ["--var", "TEST_RELAY_LIMIT:100800000"])]);
     serve("", "vite/bin/vite.js", ["--port", `529${number}`, "--strictPort"], { SIGNAL: `ws://localhost:829${number}` });
   }
   const ready = async (url) => {
@@ -524,6 +525,21 @@ if (origin !== "https://throwtop.dev" || process.env.MANY) tests["5,000 files"] 
   await page.click("#download");
   await title(page, "Done", 120000);
 };
+
+if (process.env.FULL) {
+  for (const name of Object.keys(tests)) delete tests[name];
+  tests["relay: nearly 1 GB"] = async () => {
+    const all = { "full/a.bin": make("full/a.bin", 950e6), "full/b.bin": make("full/b.bin", 40e6) };
+    const page = await open(await linkOf(share("full")), folders + blocked);
+    await title(page, "2 files", 60000);
+    const begin = Date.now();
+    await page.click("#download");
+    await title(page, "Done", 200000);
+    const seconds = (Date.now() - begin) / 1000;
+    same(await saved(page), all);
+    return `${(990 / seconds).toFixed(0)} MB/s`;
+  };
+}
 
 let failed = 0;
 const chosen = Object.entries(tests).filter(([name]) => (process.env.ONLY ?? "").split("|").some((start) => name.startsWith(start)));
