@@ -102,6 +102,7 @@ public:
             }
             case Kind::FileSkipped: line("Already there: " + event.file); break;
             case Kind::FileFailed: line("Failed: " + event.file + ": " + event.text); break;
+            case Kind::FileLost: line("Interrupted: " + event.file + ": the connection was lost; it continues when the other PC reconnects"); break;
             case Kind::SendFinished: break;
             case Kind::Disconnected: break;
             case Kind::SendFailed: line((event.verify ? "Could not compare with " : "Could not send to ") + peer + ": " + event.text + "."); break;

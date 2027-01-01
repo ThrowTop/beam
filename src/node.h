@@ -27,6 +27,7 @@ struct Event {
         FileDone,      // From verify(): it is the same on both PCs.
         FileSkipped,   // The receiver already has it.
         FileFailed,    // text: reason
+        FileLost,      // Receiving: the connection ended in the middle of it. It goes on under this number when the sender is back.
         SendFinished,  // Every file was answered.
         SendFailed,    // text: reason
         Disconnected,  // Receiving: the sender is finished or gone.

@@ -64,6 +64,7 @@ constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libu
 constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
 constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr size_t kMaxTunnels = 32;
+constexpr size_t kMaxLost = 100;
 constexpr int kMaxCopies = 100;  // Names like "a (2).txt" to look for
 constexpr int kMaxFailures = 10;  // In a row, without any progress between them.
 constexpr uint64_t kPatience = 5 * 60 * 1000;  // Without keep_trying, once bytes of a send have arrived
@@ -91,6 +92,14 @@ struct Retry {
     Node::Impl* self = nullptr;
     std::shared_ptr<Job> job;
     std::string reason;
+};
+
+// Receiving: a file whose connection was lost, until its sender is back.
+struct Lost {
+    uint64_t id = 0;
+    Key peer{};
+    std::string name;
+    FileInfo info;
 };
 
 // One connection. Kept alive by Impl::links and by hashing in progress.
@@ -121,6 +130,7 @@ struct Link : std::enable_shared_from_this<Link> {
     bool planned = false;
     uint64_t needed = 0;       // Of what came so far, without what is here already
     std::string first_needed;
+    std::optional<Lost> resumed;  // It goes on with this one, under its number.
 
     // Verifying
     bool hashed = false;       // Ours is ready, or could not be read.
@@ -174,6 +184,7 @@ struct Node::Impl {
     hyperdht_t* dht = nullptr;
     std::vector<std::shared_ptr<Link>> links;
     std::vector<std::shared_ptr<Job>> jobs;
+    std::vector<Lost> lost;
     std::unique_ptr<Folders> folders;
     std::unique_ptr<Clips> clips;
     std::unique_ptr<Invites> invites;
@@ -480,14 +491,14 @@ struct Node::Impl {
 
     void on_closed(const std::shared_ptr<Link>& link) {
         link->stream = nullptr;
+        if (receiving(*link)) lose(*link);
+        else if (link->resumed) remember(std::move(*link->resumed));  // Lost again before that file came.
         link->file.close();
         link->hashing.request_stop();
         link->awake.set(false);
         if (link->tunnel) link->tunnel->closed();
         if (link->clips) Clips::closed(*link->clips);
         std::erase(links, link);
-        if (!link->job && link->state != Link::State::Ending && link->state != Link::State::Idle && !link->name.empty())
-            emit(*link, Event::Kind::FileFailed, "the connection was lost; it continues when the other PC reconnects");
         if (!link->job) emit(*link, Event::Kind::Disconnected);
         if (!link->job || link->state == Link::State::Ending) return;
         if (link->cancelled) ++link->job->index;  // Its failure was reported.
@@ -723,6 +734,41 @@ struct Node::Impl {
 
     // Receiving
 
+    static bool receiving(const Link& link) {
+        return !link.job && !link.name.empty() && link.state != Link::State::Idle && link.state != Link::State::Ending;
+    }
+
+    void remember(Lost one) {
+        if (lost.size() >= kMaxLost) lost.erase(lost.begin());
+        lost.push_back(std::move(one));
+    }
+
+    void lose(Link& link) {
+        link.file.close();
+        link.hashing.request_stop();
+        link.state = Link::State::Ending;
+        emit(link, Event::Kind::FileLost);
+        emit(link, Event::Kind::Disconnected);
+        remember({link.id, link.peer, link.name, link.info});
+        link.id = next_id();  // The old number now belongs to whoever continues the file.
+    }
+
+    // For a file that the sender is about to offer. Only the first one of a connection can take over the number of a lost one.
+    void take_over(Link& link, const std::string& name, const FileInfo& info) {
+        const auto same = [&](const auto& one) { return one.peer == link.peer && one.name == name && one.info == info; };
+        // After a lost connection the sender can be back before we notice the old one is dead.
+        for (const auto& other : links) {
+            if (other.get() == &link || !receiving(*other) || !same(*other)) continue;
+            lose(*other);
+            hyperdht_stream_close(other->stream);
+        }
+        const auto it = std::ranges::find_if(lost, same);
+        if (it == lost.end()) return;
+        if (link.name.empty()) link.id = it->id;
+        link.resumed = std::move(*it);
+        lost.erase(it);
+    }
+
     bool open_tunnel(Link& link, Reader& reader) {
         const uint8_t version = reader.u8();
         if (link.state != Link::State::Idle || !link.name.empty() || version != kTunnelVersion || !reader.complete()) return false;
@@ -751,10 +797,12 @@ struct Node::Impl {
                 const uint8_t version = reader.u8();
                 const uint64_t file_size = reader.u64();
                 const uint64_t modified = reader.u64();
-                link.name = reader.text();
+                std::string name = reader.text();
+                if (version != kVersion || !reader.complete()) return false;
+                take_over(link, name, {file_size, modified});
+                link.name = std::move(name);
                 link.info = {file_size, modified};
                 link.offset = 0;
-                if (version != kVersion || !reader.complete()) return false;
                 on_offer(link);
                 return true;
             }
@@ -817,6 +865,7 @@ struct Node::Impl {
     bool on_plan(Link& link, Reader& reader) {
         const bool last = reader.u8() != 0;
         const uint64_t total = reader.u64();
+        int place = link.planned ? 2 : 0;
         link.planned = true;
         const fs::path folder = long_path(options.folder(link.peer));
         std::error_code error;
@@ -828,6 +877,8 @@ struct Node::Impl {
             info.modified = reader.u64();
             const uint16_t length = reader.u16();
             const std::string name = reader.text(length);
+            // The lost file, or the one after it: the answer to the one before may have been lost too.
+            if (place++ < 2) take_over(link, name, info);
             const std::optional<fs::path> relative = tight ? safe_relative_path(name) : std::nullopt;
             if (!relative || file_info(folder / *relative) == info) continue;
             const uint64_t present = file_info(partial_path(folder, link.peer, info, name)).value_or(FileInfo{}).size;
@@ -886,14 +937,7 @@ struct Node::Impl {
 
         link.partial = partial_path(folder, link.peer, link.info, link.name);
 
-        // After a lost connection the sender can be back before we notice the old one is dead.
-        for (const auto& other : links) {
-            if (other.get() == &link || other->partial != link.partial || !other->file) continue;
-            other->file.close();
-            other->state = Link::State::Ending;
-            hyperdht_stream_close(other->stream);
-        }
-
+        if (link.resumed && link.resumed->name == link.name && link.resumed->info == link.info) link.resumed.reset();
         std::error_code error;
         fs::create_directories(link.partial.parent_path(), error);
         link.file = File::open_write(link.partial);

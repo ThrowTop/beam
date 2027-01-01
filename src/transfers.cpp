@@ -33,6 +33,7 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
     row.incoming = event.incoming;
     if (about_file) {
         const std::string item = item_name(event.file);
+        transfer.lost = false;
         if (row.title.empty()) row.title = item;
         else if (row.title != item && !row.title.ends_with(kMore)) row.title += kMore;
     }
@@ -80,6 +81,9 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
         }
         case Kind::FileDone:
         case Kind::FileSkipped:
+            // The sender asks again when the answer was lost with the connection.
+            if (event.incoming && event.kind == Kind::FileSkipped && event.file == transfer.last_done) return std::nullopt;
+            transfer.last_done = event.file;
             ++transfer.files;
             transfer.finished_size += event.size;
             if (event.incoming && event.kind == Kind::FileDone) row.stored = event.text;
@@ -89,6 +93,9 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
             transfer.last_failure = event.text;
             transfer.last_failed = event.file;
             return std::nullopt;
+        case Kind::FileLost:
+            transfer.lost = true;
+            return std::nullopt;
         case Kind::SendFailed:
             row.status = Status::Failed;
             row.detail = event.text;
@@ -96,6 +103,11 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
             break;
         case Kind::SendFinished:
         case Kind::Disconnected:
+            if (transfer.lost) {
+                row.status = Status::Failed;
+                row.detail = "The connection was lost; it continues when the other PC reconnects";
+                break;  // What arrived still counts then.
+            }
             row.status = transfer.failed ? Status::Failed : Status::Done;
             row.fraction = 1;
             row.detail = file_count(transfer.files) + ", " + size_text(double(transfer.finished_size));
