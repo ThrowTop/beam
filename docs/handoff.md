@@ -132,6 +132,6 @@ No `beam mcp` (owner, 2026-12-26): agents use `ssh` and `scp`.
 ## A release
 
 Raise the version in `CMakeLists.txt`, renew the patch if hyperdht-cpp changed, run `dev.ps1 -Task test`, push, then
-`gh workflow run release.yml -f notes="..."`: GitHub builds, tests and publishes (`-f publish=false` only builds). A release is only
+`gh workflow run release.yml -f notes="..."`: GitHub builds, tests and publishes (`-f publish=false` does not publish, `-f test=false` skips the tests). A release is only
 `beam.exe`; installed copies read its version from the address of the newest one.
 Update both PCs as `docs/local.md` says.

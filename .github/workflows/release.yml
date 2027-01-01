@@ -8,6 +8,10 @@ on:
         description: Publish it as a release (off - only build and test)
         type: boolean
         default: true
+      test:
+        description: Run the tests first
+        type: boolean
+        default: true
       notes:
         description: What is new, as Markdown
         type: string
@@ -63,7 +67,10 @@ jobs:
 
       - name: Libraries
         run: ./dev.ps1 -Task deps
-      - name: Build and test
+      - name: Build
+        run: ./dev.ps1
+      - name: Test
+        if: inputs.test
         run: ./dev.ps1 -Task test -SpeedMB 64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
