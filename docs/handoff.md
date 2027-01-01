@@ -73,24 +73,35 @@ ends: the present only, no history. Updated 2027-01-01.
   a file was changed, so only the same link goes on. Without a folder picker (Firefox, Safari) it says first what does not fit.
   Chromium keeps the PC awake by itself while connected, seen with Edge on the laptop; other browsers may not, and the page says so.
 
-## Reliability review (2027-01-01): found, nothing changed yet
+## Reliability (2027-01-01): built and tested here, not released, nothing deployed or pushed
 
-Measured with simulated networks on one PC, never on a real mobile network.
+Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated networks on one PC, never on a real mobile network.
 
-1. Slow start: with 3 to 10 ms between two PCs, the first 10 s of a transfer crawl (268 MB in 13.5 s instead of 3.1 s, 3 of 3 runs).
-   libudx reads the time from libuv, which is stale after `pump` blocked the loop, so it measures 0 ms. Fix: `uv_update_time(handle->loop)` at the
-   start of `on_uv_udp_recv`, through `cmake/HardenUdx.cmake` in hyperdht-cpp.
-2. Links at 150 ms and more fall to about 1 MB/s. Fix: `rtc::SetSctpSettings` with a minimum retransmit timeout of 1000 ms and a 4 MB send buffer.
-3. The page reacts to a lost connection after 15 s, and its one "hello" can get lost, after which it waits forever. One failed reconnect ends a running
-   download. The Worker's 200 messages per receiver last for about 20 reconnects.
-4. Sends do not hear of a network change (`hyperdht_on_network_change` tells only folders and clips): 13 s or more until they notice, then up to 15 s of waiting.
-5. Each reconnect hashes the part that arrived, on one PC after the other.
-6. `holepunch.cpp` ignores that `punch()` was refused (one random punch per 20 s): a dial may then never end. From the code, not reproduced.
-7. Cancelling a send looks like a lost connection on the other PC. Unfinished sends are forgotten when beam ends.
-8. Nothing says why a transfer was slow or a connection failed: no delay, loss, NAT type or limiting side.
-9. Two mobile networks: only IPv6 (large) or a relay helps. The owner has not decided about a relay.
+- **A short loss of the network hung a transfer for good** (libudx): a packet that Windows refused at once was never sent again. 0.2 s were enough.
+  Now it goes on by itself, also after 6 s. v0.1.5 has this fault.
+- **Slow start** with 3 to 10 ms between two PCs is gone: 268 MB in 3.1 s instead of 13.5 s. Packets can be larger than 1200 bytes: up to 27 % faster
+  where the processor is the limit.
+- **A dial always ends** (90 s at most), and two networks that both hide their ports are named as the reason.
+- **Sends** go on at once after a network change, without reading again what arrived, in the same row on the other PC; a cancel shows there within a
+  second. Unfinished sends of the app go on after a restart. After a power cut only what is surely on the drive counts. 200 small files at 100 ms: 21 s instead of 41 s.
+- **Why was it slow:** a line for each connection in `log.txt` of the settings and on the command line, and `beam diagnose [name]`.
+- **Links** at 200 ms: 10 MB/s instead of 2.7. With 0.1 % loss they stay at about 1 to 2 MB/s. The library's HighSpeed mode (`congestionControlModule = 1`) was
+  often 4 to 8 times faster there, but 37 % slower on a clean fast line, so it is not used.
+- **The page** notices a lost connection after 3 s, keeps trying during a download, and has "Details" that say how or why not it is connected.
+- **The relay** for links (owner, 2027-01-01: only if it can never cost money): downloads of up to 90 MB where no direct way exists, after about 30 s of trying. At most
+  17 % of the free plan's requests a day, whatever somebody does. Somebody who opens connections all day can still use up the free plan: then links do not work until
+  midnight UTC, but nothing is billed.
+- All mixes work: 0.1.5 with the new page, the new beam with the page that is live, 0.1.5 and the new beam with each other.
+
+To bring it out, in this order: the owner tries `build/release/beam.exe` on both PCs; looks in the Cloudflare dashboard that the Workers plan is Free and Argo Smart
+Routing is off; then the Worker (`bun run deploy` in `worker/`), the site, hyperdht-cpp stays local (beam carries the patch), and a release of beam.
+
+Two PCs of the owner that are both on mobile networks still cannot connect, if both hide their ports. A link of up to 90 MB is the way around it. IPv6 would
+help more, but the DHT only knows IPv4: a large change.
 
 ## Not tested
+
+- All of "Reliability" between two real PCs, on a real mobile network, and the relay at Cloudflare itself (only with `wrangler dev` here).
 
 - The page in real Firefox and Safari: only Chromium, with the folder picker taken away. The real folder dialog and its question for permission
   were tried once by hand in Chromium, with 1.6 GB and the browser killed at half; the tests use the browser's private storage instead.
@@ -107,7 +118,7 @@ Measured with simulated networks on one PC, never on a real mobile network.
 ## Next
 
 1. A script that tries a build on the laptop: copy, start on its desktop, bring back a picture and the output (offered, not yet answered).
-2. beam between two networks: the laptop on a phone's hotspot.
+2. beam between two networks: the laptop on a phone's hotspot, with `beam diagnose` on both; switch it from Wi-Fi to the hotspot in the middle of a send.
 3. Offered, not answered: opening somebody's link in beam instead of a browser, without pairing, for files too large for a browser.
 
 No `beam mcp` (owner, 2026-12-26): agents use `ssh` and `scp`.
