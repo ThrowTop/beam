@@ -32,8 +32,8 @@ namespace {
 
 // Wire format, version 1. Each message is one encrypted stream frame: a type byte, then its fields,
 // little-endian. One file at a time: Offer, Accept, Begin, Data..., End or Cancel. The receiver ends
-// every offer with exactly one Have, Stored or Refuse, and the sender waits for it before the next
-// Offer; a Refuse can come at any point after the Offer. The stream already authenticates every byte; the only hash is over the part
+// every offer with exactly one Have, Stored or Refuse, in the order of the offers; a Refuse can come at any point after the Offer.
+// The next Offer comes after that, or right after the End of a small file. The stream already authenticates every byte; the only hash is over the part
 // a resumed file already has, which shows it is still the same file. Both PCs keep it while the bytes pass, so after a lost
 // connection there is next to nothing to read. After a restart of beam both read at the same time, from Checking on, and only as
 // much as the receiver noted to be safe on its drive: after a power cut the rest can be there without its contents.
@@ -64,6 +64,7 @@ enum class Type : uint8_t {
 
 constexpr size_t kChunk = 64 * 1024;
 constexpr size_t kWindow = 8 * 1024 * 1024;  // Unacknowledged bytes; above libudx's 4 MiB window.
+constexpr uint64_t kSmall = 1024 * 1024;     // The next Offer does not wait for the answer to such a file.
 constexpr uint64_t kRetryDelay = 2000;       // Doubles up to the limit while keep_trying waits.
 constexpr uint64_t kMaxRetryDelay = 15000;
 constexpr size_t kMaxTunnels = 32;
@@ -130,6 +131,11 @@ struct Link : std::enable_shared_from_this<Link> {
     size_t in_flight = 0;
     bool cancelled = false;  // Sending: we sent Cancel and reported the failure.
     std::optional<FileStamp> stamp;  // Sending: of `file`
+    struct Sent {
+        std::string name;
+        FileInfo info;
+    };
+    std::optional<Sent> before;  // Sending: all of this one is sent, and its Stored or Refuse comes before any answer to `name`.
     bool silent = false;     // Sending: nothing was confirmed since the network changed.
     std::unique_ptr<beam::Tunnel> tunnel;
     std::shared_ptr<beam::Clips::Link> clips;
@@ -581,32 +587,64 @@ struct Node::Impl {
         link.awake.set(job.index < job.files.size());
         for (; job.index < job.files.size(); answered(job)) {
             const SourceFile& source = job.files[job.index];
+            Opened opened = open_source(source);
+            if (opened.problem.empty()) return offer(link, source, std::move(opened));
             link.name = source.name;
-            link.cancelled = false;
-            link.offset = 0;
             link.info = {source.size, 0};
-            link.file = File::open_read(source.path);
-            if (!link.file) {
-                emit(link, Event::Kind::FileFailed, last_error_text(GetLastError()));
-                continue;
-            }
-            const std::optional<FileInfo> info = link.file.info();
-            if (!info) {
-                emit(link, Event::Kind::FileFailed, "cannot read it");
-                continue;
-            }
-            link.info = *info;
-            link.stamp = link.file.stamp();
-            link.state = Link::State::Offered;
-            link.hashed = false;
-            link.ours.reset();
-            link.theirs.reset();
-            write(link, Writer(job.verify ? Type::Verify : Type::Offer).u8(kVersion).u64(info->size).u64(info->modified).text(source.name));
-            return;
+            link.offset = 0;
+            emit(link, Event::Kind::FileFailed, std::move(opened.problem));
         }
         link.state = Link::State::Ending;
         finish(link.job, Event::Kind::SendFinished);
         hyperdht_stream_close(link.stream);
+    }
+
+    struct Opened {
+        File file;
+        FileInfo info;
+        std::string problem;
+    };
+    static Opened open_source(const SourceFile& source) {
+        Opened opened{File::open_read(source.path), {}, {}};
+        if (!opened.file) opened.problem = last_error_text(GetLastError());
+        else if (const auto info = opened.file.info()) opened.info = *info;
+        else opened.problem = "cannot read it";
+        return opened;
+    }
+
+    void offer(Link& link, const SourceFile& source, Opened opened) {
+        link.name = source.name;
+        link.info = opened.info;
+        link.file = std::move(opened.file);
+        link.stamp = link.file.stamp();
+        link.cancelled = false;
+        link.offset = 0;
+        link.state = Link::State::Offered;
+        link.hashed = false;
+        link.ours.reset();
+        link.theirs.reset();
+        write(link, Writer(link.job->verify ? Type::Verify : Type::Offer).u8(kVersion).u64(link.info.size).u64(link.info.modified).text(link.name));
+    }
+
+    // After the End of a small file: saves waiting for its answer. Its bytes need no second look when the connection is lost.
+    void offer_ahead(Link& link) {
+        const Job& job = *link.job;
+        if (link.info.size > kSmall || job.index + 1 >= job.files.size()) return;
+        const SourceFile& next = job.files[job.index + 1];
+        Opened opened = open_source(next);
+        if (!opened.problem.empty()) return;  // offer_next reports it in its turn.
+        link.before = {link.name, link.info};
+        offer(link, next, std::move(opened));
+    }
+
+    void before_answered(Link& link, Event::Kind kind, std::string text = {}) {
+        const Link::Sent sent = *std::exchange(link.before, std::nullopt);
+        link.job->failures = 0;
+        answered(*link.job);
+        Event event = event_of(link, kind, std::move(text));
+        event.file = sent.name;
+        event.done = event.size = sent.info.size;
+        emit(std::move(event));
     }
 
     static void answered(Job& job) {
@@ -623,6 +661,7 @@ struct Node::Impl {
     bool on_answer(Link& link, Type type, Reader& reader) {
         const bool verify = link.job->verify;
         if (verify && (type == Type::Accept || type == Type::Have || type == Type::Stored)) return false;
+        if (link.before && type != Type::Stored && type != Type::Refuse) return false;
         switch (type) {
             case Type::Full:
                 fail_link(link, reader.text());
@@ -660,11 +699,19 @@ struct Node::Impl {
                 next_file(link);
                 return true;
             case Type::Stored:
+                if (link.before && reader.complete()) {
+                    before_answered(link, Event::Kind::FileDone);
+                    return true;
+                }
                 if (!reader.complete() || link.state != Link::State::Idle || link.cancelled) return false;
                 emit(link, Event::Kind::FileDone);
                 next_file(link);
                 return true;
             case Type::Refuse:
+                if (link.before) {
+                    before_answered(link, Event::Kind::FileFailed, reader.text());
+                    return true;
+                }
                 if (!link.cancelled) emit(link, Event::Kind::FileFailed, reader.text());
                 next_file(link);
                 return true;
@@ -776,6 +823,7 @@ struct Node::Impl {
         }
         link.state = Link::State::Idle;
         write(link, Writer(Type::End));
+        offer_ahead(link);
     }
 
     // Receiving
