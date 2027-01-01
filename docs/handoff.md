@@ -97,6 +97,8 @@ Commits after v0.1.5 in beam, hyperdht-cpp and the site. Measured with simulated
   "Send link" (the phone's own menu). Tested with Chromium as two phones, and with WebKit as an iPhone, which has no WebRTC on Windows: relay only.
 - All mixes work: 0.1.5 with the new page, the new beam with the page that is live, 0.1.5 and the new beam with each other.
 
+`README.md` does not name the relay until it is live: put the lines back from commit e3c896a ("Good to know") together with the Worker.
+
 To bring it out, in this order: the owner tries 0.1.6 on the PC; looks in the Cloudflare dashboard that the Workers plan is Free and Argo Smart
 Routing is off; then the Worker (`bun run deploy` in `worker/`), the site, hyperdht-cpp stays local (beam carries the patch), and a release of beam.
 
