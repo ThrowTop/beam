@@ -10,6 +10,7 @@
 
 #include "folder_files.h"
 #include "install.h"
+#include "journal.h"
 
 namespace beam {
 
@@ -33,6 +34,11 @@ bool Model::start(Config config, bool test, std::string& error) {
     // The network thread's own copy; the file is what both sides share.
     auto network_config = std::make_shared<Config>(*config_);
     auto transfers = std::make_shared<Transfers>();
+    auto journal = std::make_shared<Journal>(config_->home(), [network_config](const Key& key) {
+        network_config->reload();
+        const Peer* peer = network_config->find(key);
+        return peer ? peer->name : to_code(key).substr(0, 8);
+    });
     NodeOptions options;
     options.seed = config_->seed();
     options.receive = true;
@@ -50,7 +56,8 @@ bool Model::start(Config config, bool test, std::string& error) {
         const Peer* peer = network_config->find(key);
         return peer && peer->ssh;
     };
-    options.on_event = [this, transfers](const Event& event) {
+    options.on_event = [this, transfers, journal](const Event& event) {
+        journal->add(event);
         if (event.kind == Event::Kind::Listening) shell::post([this] {
             reachable = true;
             changed();

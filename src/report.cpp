@@ -107,6 +107,7 @@ void SendReport::show(const Event& event, uint64_t now) {
         case Kind::Listening:
         case Kind::Refused:
         case Kind::FileLost:
+        case Kind::Summary:
         case Kind::FileProgress:  // Counts what is still on its way.
         case Kind::Disconnected: break;
     }

@@ -42,6 +42,7 @@ std::optional<TransferRow> Transfers::apply(const Event& event, uint64_t now) {
     switch (event.kind) {
         case Kind::Listening:
         case Kind::Refused:
+        case Kind::Summary:
         case Kind::FileArrived: return std::nullopt;
         case Kind::Connecting:
             row.status = Status::Waiting;

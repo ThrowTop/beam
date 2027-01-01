@@ -3,6 +3,7 @@
 #include <uv.h>  // Brings in winsock2.h and windows.h in the right order.
 
 #include <iphlpapi.h>
+#include <ws2tcpip.h>
 #include <netioapi.h>
 
 #include <hyperdht/hyperdht.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <mutex>
 #include <stop_token>
 #include <thread>
@@ -84,6 +86,7 @@ struct Job {
     uint64_t total_size = 0;
     bool cancelled = false;
     bool verify = false;
+    bool probe = false;
     std::vector<SourceFile> files;
     size_t index = 0;
     int failures = 0;
@@ -112,6 +115,17 @@ struct Lost {
     std::optional<FileStamp> stamp;  // Of the partial file after that
 };
 
+// Why a connection is as fast as it is. Counted only while bytes move.
+struct Meter {
+    bool local = false;  // The other PC is on this network.
+    uint64_t began = 0, ended = 0;  // uv_hrtime of the first and the last bytes
+    uint64_t bytes = 0;
+    uint64_t drive = 0;  // Nanoseconds this PC's drive took
+    uint64_t samples = 0, window = 0;  // Sending: how often, and how often not the network but the window was full
+    hyperdht_stream_stats_t stats{};   // The last ones
+};
+constexpr uint64_t kWorthMeasuring = 1 << 20;
+
 // One connection. Kept alive by Impl::links and by hashing in progress.
 struct Link : std::enable_shared_from_this<Link> {
     Node::Impl* node = nullptr;
@@ -139,6 +153,7 @@ struct Link : std::enable_shared_from_this<Link> {
     bool silent = false;     // Sending: nothing was confirmed since the network changed.
     std::unique_ptr<beam::Tunnel> tunnel;
     std::shared_ptr<beam::Clips::Link> clips;
+    Meter meter;
     Awake awake;               // From the first file until the connection is gone
     std::stop_source hashing;  // The hash that is still wanted
 
@@ -191,8 +206,36 @@ const char* connect_error_text(int error) {
         case HYPERDHT_ERR_NO_ADDRESSES: return "not online";
         case HYPERDHT_ERR_HOLEPUNCH_FAILED:
         case HYPERDHT_ERR_HOLEPUNCH_TIMEOUT: return "the two networks do not allow a direct connection";
+        case HYPERDHT_ERR_BOTH_NATS_RANDOM: return "both networks hide their ports, as mobile ones do, so a direct connection is not possible";
+        case HYPERDHT_ERR_HOLEPUNCH_BUSY: return "this network needs a moment before the next attempt";
         default: return "no answer (is this PC paired there too?)";
     }
+}
+
+// Of an address that the other PC was reached at
+bool on_this_network(const char* host) {
+    in_addr address{};
+    if (InetPtonA(AF_INET, host, &address) != 1) return false;
+    const uint32_t ip = ntohl(address.s_addr);
+    return ip >> 24 == 10 || ip >> 24 == 127 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8 || ip >> 16 == 0xA9FE;
+}
+
+std::string delay_text(uint64_t ms) { return ms == 0 ? "under 1 ms" : std::to_string(ms) + " ms"; }
+
+std::string summary(const Meter& meter, bool sending) {
+    const double seconds = std::max(0.001, double(meter.ended - meter.began) / 1e9);
+    std::string text = size_text(double(meter.bytes) / seconds) + "/s " + (meter.local ? "on this network" : "over the internet") + ", " + delay_text(meter.stats.rtt_ms);
+    if (meter.stats.min_rtt_ms > 0 && meter.stats.rtt_ms > 2 * meter.stats.min_rtt_ms + 20)
+        text += " (" + delay_text(meter.stats.min_rtt_ms) + " without a queue on the way)";
+    if (sending) {
+        char resent[32];
+        std::snprintf(resent, sizeof resent, ", %.1f%% sent again", 100.0 * double(meter.stats.packets_resent) / double(std::max<uint64_t>(1, meter.stats.packets_sent)));
+        text += resent;
+    }
+    if (double(meter.drive) / 1e9 > seconds / 2) text += "; this PC's drive was the limit";
+    else if (sending && meter.window > meter.samples / 2) text += "; the limit was how much beam lets be on its way";
+    else if (sending) text += "; the network or the other PC was the limit";
+    return text;
 }
 
 }  // namespace
@@ -220,7 +263,7 @@ struct Node::Impl {
     std::vector<Key> to_sync;
     std::optional<std::vector<Key>> new_clip_peers;
     std::shared_ptr<const Clip> new_clip;  // The last one counts.
-    std::vector<std::function<void(Impl&)>> invite_calls;  // In order
+    std::vector<std::function<void(Impl&)>> calls_for_loop;  // In order
     uint64_t last_id = 0;
     bool stop_requested = false;
 
@@ -359,7 +402,7 @@ struct Node::Impl {
             syncs.swap(to_sync);
             clip_peers.swap(new_clip_peers);
             clip.swap(new_clip);
-            calls.swap(invite_calls);
+            calls.swap(calls_for_loop);
             stopping = stop_requested;
         }
         for (auto& job : added) {
@@ -418,7 +461,7 @@ struct Node::Impl {
     void retry(const std::shared_ptr<Job>& job, std::string reason) {
         if (stopping || job->cancelled) return;
         if (++job->failures == 1) job->failing_since = uv_now(&loop);
-        const bool enough = job->moved ? uv_now(&loop) - job->failing_since >= kPatience : job->failures >= kMaxFailures;
+        const bool enough = job->probe ? job->failures >= 2 : job->moved ? uv_now(&loop) - job->failing_since >= kPatience : job->failures >= kMaxFailures;
         if (enough && !options.keep_trying) {
             finish(job, Event::Kind::SendFailed, std::move(reason));
             return;
@@ -484,6 +527,7 @@ struct Node::Impl {
         link->job = job;
         link->id = job ? job->id : next_id();
         std::memcpy(link->peer.data(), connection->remote_public_key, link->peer.size());
+        link->meter.local = on_this_network(connection->peer_host);
         links.push_back(link);
         // Must happen inside the callback that handed us the connection.
         link->stream = hyperdht_stream_open(dht, connection,
@@ -491,6 +535,7 @@ struct Node::Impl {
                 auto* link = static_cast<Link*>(data);
                 link->node->emit(*link, Event::Kind::Connected);
                 if (!link->job) return;
+                if (link->job->probe) return link->node->probe(*link);
                 link->node->send_plan(*link);
                 link->node->offer_next(*link);
             },
@@ -511,8 +556,43 @@ struct Node::Impl {
         }
     }
 
+    void probe(Link& link) {
+        struct Ping {
+            std::weak_ptr<Link> link;
+            uint64_t sent;
+        };
+        auto* ping = new Ping{link.weak_from_this(), uv_hrtime()};
+        const uint8_t nothing = 0;
+        if (hyperdht_stream_write_with_drain(link.stream, &nothing, 0, [](hyperdht_stream_t*, void* data) {
+                const std::unique_ptr<Ping> ping(static_cast<Ping*>(data));
+                const auto link = ping->link.lock();
+                if (!link || !link->stream || link->state == Link::State::Ending) return;
+                link->state = Link::State::Ending;
+                link->node->emit(*link, Event::Kind::Summary, std::string(link->meter.local ? "on this network" : "over the internet") + ", " + delay_text((uv_hrtime() - ping->sent) / 1'000'000));
+                link->node->finish(link->job, Event::Kind::SendFinished);
+                hyperdht_stream_close(link->stream);
+            }, ping) < 0) delete ping;
+    }
+
+    void measure(Link& link, size_t bytes) {
+        Meter& meter = link.meter;
+        meter.ended = uv_hrtime();
+        if (meter.began == 0) meter.began = meter.ended;
+        meter.bytes += bytes;
+        if (!link.stream || hyperdht_stream_stats(link.stream, &meter.stats) != 0) return;
+        ++meter.samples;
+        meter.window += meter.stats.cwnd_bytes > meter.stats.send_window_bytes;
+    }
+
+    // Once per connection, before the event that ends it.
+    void summarize(Link& link) {
+        if (link.meter.bytes >= kWorthMeasuring) emit(link, Event::Kind::Summary, summary(link.meter, link.job != nullptr));
+        link.meter = {.local = link.meter.local};
+    }
+
     void on_closed(const std::shared_ptr<Link>& link) {
         link->stream = nullptr;
+        summarize(*link);
         if (receiving(*link)) lose(*link);
         else if (link->resumed) remember(std::move(*link->resumed));  // Lost again before that file came.
         link->file.close();
@@ -595,6 +675,7 @@ struct Node::Impl {
             emit(link, Event::Kind::FileFailed, std::move(opened.problem));
         }
         link.state = Link::State::Ending;
+        summarize(link);
         finish(link.job, Event::Kind::SendFinished);
         hyperdht_stream_close(link.stream);
     }
@@ -774,7 +855,9 @@ struct Node::Impl {
         chunk[0] = uint8_t(Type::Data);
         while (link.state == Link::State::Moving && link.offset < link.info.size && link.in_flight < kWindow) {
             const size_t wanted = size_t(std::min<uint64_t>(kChunk, link.info.size - link.offset));
+            const uint64_t before = uv_hrtime();
             const long long count = link.file.read(chunk.data() + 1, wanted);
+            link.meter.drive += uv_hrtime() - before;
             if (count <= 0) {
                 cancel_file(link, "it changed while it was being sent");
                 return;
@@ -790,6 +873,7 @@ struct Node::Impl {
                     const auto link = sent->link.lock();
                     if (!link || !link->stream) return;
                     link->in_flight -= sent->size;
+                    link->node->measure(*link, sent->size);
                     link->silent = false;
                     link->job->failures = 0;
                     link->job->moved = true;
@@ -845,6 +929,7 @@ struct Node::Impl {
 
     void end_row(Link& link) {
         link.state = Link::State::Ending;
+        summarize(link);
         emit(link, Event::Kind::Disconnected);
         link.id = next_id();  // What still comes of this connection belongs to no row.
     }
@@ -940,11 +1025,15 @@ struct Node::Impl {
                 const auto bytes = reader.rest();
                 if (link.state == Link::State::Idle) return true;  // The rest of a refused file.
                 if (link.state != Link::State::Moving || bytes.size() > link.info.size - link.offset) return false;
-                if (!link.file.write(bytes.data(), bytes.size())) {
+                const uint64_t before = uv_hrtime();
+                const bool written = link.file.write(bytes.data(), bytes.size());
+                link.meter.drive += uv_hrtime() - before;
+                if (!written) {
                     refuse(link, last_error_text(GetLastError()));
                     return true;
                 }
                 link.offset += bytes.size();
+                measure(link, bytes.size());
                 link.hash.add(bytes.data(), bytes.size());
                 if (!link.saving && link.offset - link.saved >= kSaveEvery) save(link);
                 emit(link, Event::Kind::FileProgress);
@@ -1132,8 +1221,30 @@ uint64_t Node::send(const Key& peer, std::vector<SourceFile> files) { return add
 
 uint64_t Node::verify(const Key& peer, std::vector<SourceFile> files) { return add_job(peer, std::move(files), true); }
 
-uint64_t Node::add_job(const Key& peer, std::vector<SourceFile> files, bool verify) {
+uint64_t Node::probe(const Key& peer) { return add_job(peer, {}, false, true); }
+
+Network Node::network() {
+    auto answer = std::make_shared<std::promise<Network>>();
+    auto result = answer->get_future();
+    on_loop([answer](Impl& impl) {
+        Network network;
+        network.found = hyperdht_is_bootstrapped(impl.dht);
+        network.answers = hyperdht_is_online(impl.dht);
+        network.internet = !no_internet(network.answers);
+        switch (hyperdht_nat_type(impl.dht)) {
+            case HYPERDHT_FIREWALL_OPEN: network.nat = Network::Nat::Open; break;
+            case HYPERDHT_FIREWALL_CONSISTENT: network.nat = Network::Nat::Normal; break;
+            case HYPERDHT_FIREWALL_RANDOM: network.nat = Network::Nat::Hidden; break;
+            default: break;
+        }
+        answer->set_value(network);
+    });
+    return result.get();
+}
+
+uint64_t Node::add_job(const Key& peer, std::vector<SourceFile> files, bool verify, bool probe) {
     auto job = std::make_shared<Job>();
+    job->probe = probe;
     job->verify = verify;
     job->peer = peer;
     job->files = std::move(files);
@@ -1187,24 +1298,24 @@ void Node::send_clip(Clip clip) {
     uv_async_send(&impl_->wake);
 }
 
-void Node::on_invites(std::function<void(Impl&)> call) {
+void Node::on_loop(std::function<void(Impl&)> call) {
     {
         std::lock_guard lock(impl_->mutex);
-        impl_->invite_calls.push_back(std::move(call));
+        impl_->calls_for_loop.push_back(std::move(call));
     }
     uv_async_send(&impl_->wake);
 }
 
 void Node::host_invite(std::optional<Invite> invite, std::string name) {
-    on_invites([invite, name = std::move(name)](Impl& impl) { impl.invites->host(invite, {impl.own_key, name}); });
+    on_loop([invite, name = std::move(name)](Impl& impl) { impl.invites->host(invite, {impl.own_key, name}); });
 }
 
 void Node::answer_invite(bool yes) {
-    on_invites([yes](Impl& impl) { impl.invites->answer(yes); });
+    on_loop([yes](Impl& impl) { impl.invites->answer(yes); });
 }
 
 void Node::join_invite(std::optional<Invite> invite, std::string name) {
-    on_invites([invite, name = std::move(name)](Impl& impl) { impl.invites->join(invite, {impl.own_key, name}); });
+    on_loop([invite, name = std::move(name)](Impl& impl) { impl.invites->join(invite, {impl.own_key, name}); });
 }
 
 void Node::stop() {

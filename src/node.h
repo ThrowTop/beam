@@ -31,6 +31,7 @@ struct Event {
         SendFinished,  // Every file was answered.
         SendFailed,    // text: reason
         Disconnected,  // Receiving: the sender is finished or gone.
+        Summary,       // text: how fast a connection was, and why not faster. Before its end, if it carried enough to tell.
     };
     Kind kind;
     bool incoming = false;
@@ -63,6 +64,14 @@ struct NodeOptions {
     std::function<bool(const std::vector<std::filesystem::path>&)> recycle;
 };
 
+// What this PC's network allows
+struct Network {
+    enum class Nat { Unknown, Open, Normal, Hidden } nat = Nat::Unknown;  // Hidden: every other PC sees another port.
+    bool found = false;     // The DHT answered since the start,
+    bool answers = false;   // and still does.
+    bool internet = false;  // Windows thinks so.
+};
+
 // Owns its thread. send(), cancel() and stop() may be called from any thread.
 class Node {
 public:
@@ -74,6 +83,8 @@ public:
     uint64_t send(const Key& peer, std::vector<SourceFile> files);
     // Compares files sent before with what the other PC has, by their hashes. Its events are those of a send.
     uint64_t verify(const Key& peer, std::vector<SourceFile> files);
+    uint64_t probe(const Key& peer);  // Only connects, and measures: Summary, then SendFinished. Gives up after two attempts.
+    Network network();                // Waits for the network thread.
     void cancel(uint64_t transfer);  // Sending only; ends without a further event.
     void set_folders(std::vector<FolderSpec> folders);  // The shared folders that are on
     void sync_folder(const Key& id);                    // Compare everything again now
@@ -88,8 +99,8 @@ public:
     struct Impl;
 
 private:
-    uint64_t add_job(const Key& peer, std::vector<SourceFile> files, bool verify);
-    void on_invites(std::function<void(Impl&)> call);
+    uint64_t add_job(const Key& peer, std::vector<SourceFile> files, bool verify, bool probe = false);
+    void on_loop(std::function<void(Impl&)> call);
     explicit Node(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };

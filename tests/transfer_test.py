@@ -279,6 +279,33 @@ def older_receives(): with_older(True)
 def older_sends(): with_older(False)
 
 
+def diagnose():
+    a, b = pcs("diagnose")
+    source = make(a.root / "secret name.bin", 100 << 20)
+    begin = time.time()
+    off = a.run("diagnose", "b")
+    assert off.returncode == 1 and "b: no connection: not online." in off.stdout and time.time() - begin < 40, off.stdout
+    b.receive()
+    on = a.run("diagnose", "b")
+    assert on.returncode == 0 and "b: connected in " in on.stdout and ", on this network, " in on.stdout, on.stdout
+    assert "Finding other PCs: works" in on.stdout and "This network: " in on.stdout and "The last transfers" not in on.stdout, on.stdout
+    sent = a.run("send", "b", source)
+    assert sent.returncode == 0 and "Connection: " in sent.stdout and " sent again; the " in sent.stdout, sent.stdout
+    print(f"diagnose, off: {off.stdout}on: {on.stdout}{sent.stdout}")
+    after = a.run("diagnose").stdout
+    assert ": sent, " in after.splitlines()[-1] and "b: " in after.splitlines()[-1] and "secret" not in after, after
+    log = b.root / "home" / "log.txt"
+    assert ": received, " in log.read_text("utf8") and "secret" not in log.read_text("utf8")
+    log.write_text("an old line\n" * 10000, "utf8")  # It does not grow for ever.
+    assert a.run("send", "b", make(a.root / "two.bin", 5 << 20)).returncode == 0
+    end = time.time() + 10
+    while ": received, " not in log.read_text("utf8"):
+        assert time.time() < end, "no line"
+        time.sleep(0.1)
+    assert 30_000 < log.stat().st_size < 34_000 and log.read_text("utf8").startswith("an old line"), log.stat().st_size
+    b.kill()
+
+
 def stranger():
     a, b = pcs("stranger", pair=False)
     source = make(a.root / "x.bin", 1000)
@@ -396,7 +423,7 @@ def attempt(test):
         print(f"FAILED {test.__name__}\n{traceback.format_exc()}", flush=True)
 
 
-tests = [folder, resume, full, verify, stranger, for_programs, app_restart, power_cut]
+tests = [folder, resume, full, verify, stranger, for_programs, app_restart, power_cut, diagnose]
 if "OLD" in os.environ:  # The path of beam.exe 0.1.5
     tests += [older_receives, older_sends]
 if len(sys.argv) > 4:  # Only these

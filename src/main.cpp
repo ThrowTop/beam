@@ -20,6 +20,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "folder_files.h"
+#include "journal.h"
 #include "node.h"
 #include "report.h"
 #include "tunnel.h"
@@ -49,6 +50,7 @@ constexpr const char* kUsage = R"(beam: send files straight to your other PCs, o
   beam register                 put the app into the Start menu and Windows' list of apps
   beam unregister               quit the app and take everything of beam out of Windows
   beam update                   get the newest version; it runs from the next start of the app
+  beam diagnose [name]          what this network allows, whether that PC can be reached, and how the last transfers went
   beam ssh-pipe <name>          for ssh: -o ProxyCommand="beam ssh-pipe <name>"
   beam licenses                 of beam and the software in it
 
@@ -103,6 +105,7 @@ public:
             case Kind::FileSkipped: line("Already there: " + event.file); break;
             case Kind::FileFailed: line("Failed: " + event.file + ": " + event.text); break;
             case Kind::FileLost: line("Interrupted: " + event.file + ": the connection was lost; it continues when the other PC reconnects"); break;
+            case Kind::Summary: line("Connection: " + event.text + "."); break;
             case Kind::SendFinished: break;
             case Kind::Disconnected: break;
             case Kind::SendFailed: line((event.verify ? "Could not compare with " : "Could not send to ") + peer + ": " + event.text + "."); break;
@@ -189,6 +192,7 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     std::optional<SendReport> report;
     if (json && target) report.emplace(target->name, files, errors, print_json);
     bool failed = errors > 0;
+    Journal journal(config.home(), name);
 
     NodeOptions options;
     options.seed = config.seed();
@@ -206,6 +210,7 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     options.on_event = [&](const Event& event) {
         if (report) report->show(event, GetTickCount64());
         else printer.show(event);
+        journal.add(event);
         if (event.kind == Event::Kind::FileFailed) failed = true;
         if (!target) return;
         if (event.kind == Event::Kind::SendFinished) finished.set(failed ? 1 : 0);
@@ -223,6 +228,53 @@ int run_node(Config& config, const Peer* target, std::vector<SourceFile> files, 
     if (target && verify) node->verify(key, std::move(files));
     else if (target) node->send(key, std::move(files));
     return finished.wait();
+}
+
+int diagnose(const Config& config, const Peer* peer) {
+    const auto say = [](const std::string& text) {
+        std::printf("%s\n", text.c_str());
+        std::fflush(stdout);
+    };
+    std::string result;
+    const uint64_t start = GetTickCount64();
+    const auto seconds = [](uint64_t since) {
+        char text[32];
+        std::snprintf(text, sizeof text, "%.1f s", double(GetTickCount64() - since) / 1000);
+        return std::string(text);
+    };
+    NodeOptions options;
+    options.seed = config.seed();
+    options.on_event = [&](const Event& event) {
+        using Kind = Event::Kind;
+        if (event.kind == Kind::Connecting && !event.text.empty()) say(peer->name + ": " + event.text + ". Trying again...");
+        if (event.kind == Kind::Summary) result = event.text;
+        if (event.kind == Kind::SendFailed) result = event.text;
+        if (event.kind == Kind::SendFinished || event.kind == Kind::SendFailed) finished.set(event.kind == Kind::SendFailed);
+    };
+    std::string error;
+    const auto node = Node::start(std::move(options), error);
+    if (!node) return fail(error);
+    say("beam " BEAM_VERSION);
+    Network network = node->network();
+    for (; (!network.found || network.nat == Network::Nat::Unknown) && GetTickCount64() - start < 10'000; network = node->network()) Sleep(100);
+    if (!network.internet) say("Internet: no, says Windows");
+    say(network.found ? "Finding other PCs: works, after " + seconds(start) : "Finding other PCs: does not work. This network may block UDP, as some company networks and VPNs do.");
+    switch (network.nat) {
+        case Network::Nat::Open: say("This network: open. Every PC can reach this one."); break;
+        case Network::Nat::Normal: say("This network: normal. Direct connections work, except with a few mobile and company networks."); break;
+        case Network::Nat::Hidden: say("This network: hides its ports, as many mobile and company networks do. Direct connections work only with a normal network, and can take a minute."); break;
+        case Network::Nat::Unknown: say("This network: too few answers to tell."); break;
+    }
+    int code = network.found ? 0 : 1;
+    if (peer) {
+        const uint64_t begin = GetTickCount64();
+        node->probe(peer->key);
+        code = finished.wait();
+        say(peer->name + ": " + (code ? "no connection: " + result + "." : "connected in " + seconds(begin) + ", " + result + "."));
+    }
+    const std::string lines = last_lines(config.home(), 20);
+    if (!lines.empty()) say("\nThe last transfers, from " + to_utf8((config.home() / L"log.txt").native()) + ":\n" + lines.substr(0, lines.size() - 1));
+    return code;
 }
 
 // A folder, while this runs. The app does it all day.
@@ -439,6 +491,11 @@ int run(std::vector<std::wstring> args) {
         if (!error.empty()) fail(peer->name + ": " + error);
         std::fflush(stderr);
         ExitProcess(UINT(result));
+    }
+    if (command == "diagnose" && args.size() <= 2) {
+        const Peer* peer = args.size() == 2 ? config->find(to_utf8(args[1])) : nullptr;
+        if (args.size() == 2 && !peer) return fail("no paired PC has that name");
+        return diagnose(*config, peer);
     }
     if (command == "folder" && args.size() <= 2) {
         if (args.size() == 2) {
