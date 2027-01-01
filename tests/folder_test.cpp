@@ -210,16 +210,29 @@ void normal(const fs::path& work) {
             file.write(zeros.data(), zeros.size());
         }
         std::atomic<uint64_t> most = 0;
+        double copied = 0;
+        FolderState::Sending sent;
         std::atomic<bool> stop = false;
         std::thread look([&] {
-            for (; !stop; Sleep(1))
-                if (const FolderState now = stops.now(); now.status == FolderState::Status::Copying) most = std::max<uint64_t>(most, now.left_size);
+            for (; !stop; Sleep(1)) {
+                if (const FolderState now = stops.now(); now.status == FolderState::Status::Copying) {
+                    most = std::max<uint64_t>(most, now.left_size);
+                    copied = std::max(copied, now.speed);
+                }
+                for (const auto& now : owner->now().sending)
+                    if (now.name == "huge.bin" && now.done >= sent.done) sent = now;
+            }
         });
         stops.node->set_folders({copy_of(share, third)});
         check(wait_for([&] { return stops.ready() && fs::exists(third / L"huge.bin"); }, 60), "it goes on");
         stop = true;
         look.join();
         check(get(third / L"huge.bin") == huge, "with the right contents");
+        check(copied > 0 && sent.speed > 0 && sent.size == huge.size() && sent.done > safe && sent.done <= sent.size, "both sides show how it goes");
+        check(sent.place > 0 && sent.place <= owner->now().files, "and which file it is");
+        check(stops.now().speed == 0, "the copy's speed ends with it");
+        // The other readers get the file too.
+        check(wait_for([&] { return owner->now().sending.empty(); }, 60), "the owner's side ends too, " + std::to_string(owner->now().sending.size()) + " left");
         check(most > 0 && most < (735 << 20) - safe, "without what was safe, " + std::to_string(most >> 20) + " MiB were left");
         std::error_code error;
         check(parts().empty() && !fs::exists(part, error), "nothing is left behind");

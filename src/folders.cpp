@@ -41,6 +41,8 @@ constexpr uint64_t kSettle = 700;            // Changes often come in bursts.
 constexpr uint64_t kLongestSettle = 5000;
 constexpr uint64_t kFirstRetry = 2000, kLastRetry = 10 * 60 * 1000;
 constexpr uint64_t kShowEvery = 200;
+constexpr uint64_t kMeasureEvery = 500;
+constexpr size_t kCountUpTo = 10'000;        // Files. Finding the place of one among more takes too long for every kShowEvery.
 constexpr uint64_t kStayAwake = 16 << 20;    // Without a break. Small changes now and then must not keep a PC from sleeping.
 constexpr uint64_t kFileCost = 4096;         // What a file counts for that, however small it is.
 
@@ -94,6 +96,20 @@ private:
     };
     Inner* inner_;
     bool ok_ = false;
+};
+
+struct Speed {
+    double now = 0;  // Bytes a second
+    uint64_t since = 0, bytes = 0;
+    void add(uint64_t count, uint64_t time) {
+        if (since == 0) since = time;
+        bytes += count;
+        if (time - since < kMeasureEvery) return;
+        const double latest = double(bytes) * 1000 / double(time - since);
+        now = now == 0 ? latest : now * 0.7 + latest * 0.3;
+        since = time;
+        bytes = 0;
+    }
 };
 
 uint64_t saturating_add(uint64_t a, uint64_t b) { return a + b < a ? UINT64_MAX : a + b; }
@@ -157,6 +173,8 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
         uint64_t offset = 0;
         size_t in_flight = 0;
         uint64_t busy = 0;  // Sent since it last had nothing to do
+        bool sending = false;  // It is in state.sending
+        Speed speed;
         Awake awake;
     };
     struct Shared {
@@ -370,6 +388,26 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
 
     void count() {
         state.readers = int(std::ranges::count(links, true, &Link::open));
+        list_sending();
+        show();
+    }
+
+    void list_sending() {
+        state.sending.clear();
+        for (const auto& link : links) {
+            if (!link->open || !link->sending) continue;
+            const auto at = files.size() <= kCountUpTo ? files.find(name_key(link->name)) : files.end();
+            state.sending.push_back({link->name, link->offset - std::min<uint64_t>(link->offset, link->in_flight), link->info.size,
+                                     at == files.end() ? 0 : uint64_t(std::distance(files.begin(), at)) + 1, link->speed.now});
+        }
+    }
+
+    void arrived(Link& link, size_t bytes) {
+        link.speed.add(bytes, uv_now(loop));
+        const bool before = std::exchange(link.sending, link.file || !link.wanted.empty() || link.in_flight > 0);
+        if (!link.sending) link.speed = {};
+        if (before == link.sending && uv_now(loop) - shown_at < kShowEvery) return;
+        list_sending();
         show();
     }
 
@@ -468,6 +506,7 @@ struct Mine : Folders::Folder, std::enable_shared_from_this<Mine> {
             if (link->ending) return;
             if (link->file) link->folder->pump(*link);
             link->folder->serve(*link);
+            link->folder->arrived(*link, sent->size - kAnswerCost);
         }, sent);
         if (result >= 0) {
             link.in_flight += sent->size;
@@ -538,6 +577,7 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
     uint64_t saved = 0;               // Of the one at the front: noted as safe on the drive, or about to be
     bool saving = false;
     uint64_t busy = 0;  // Received since there was last nothing to copy
+    Speed speed;
     Awake awake;
 
     fs::path hidden() const { return root / L".beam"; }
@@ -666,6 +706,8 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         fetch.clear();
         asked.clear();
         broken = false;
+        speed = {};
+        state.speed = 0;
         state.files = state.size = 0;
         greeted = listed = false;
         retry();
@@ -862,7 +904,8 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         state.files = files.size();
         count_left();
         state.failed = failed.size();
-        if (asked.empty()) busy = 0;
+        if (asked.empty()) busy = 0, speed = {};
+        state.speed = speed.now;
         awake.set(busy >= kStayAwake);
         if (state.left > 0 || planning) {
             const bool first = state.status != Status::Copying;
@@ -918,6 +961,8 @@ struct Copy : Folders::Folder, std::enable_shared_from_this<Copy> {
         busy += bytes.size();
         if (busy >= kStayAwake) awake.set(true);
         state.left_size -= std::min<uint64_t>(state.left_size, bytes.size());
+        speed.add(bytes.size(), uv_now(loop));
+        state.speed = speed.now;
         show(true);
         return true;
     }

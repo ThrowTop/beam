@@ -750,7 +750,7 @@ std::string folder_text(const FolderRow& row) {
     switch (state.status) {
         case Status::Starting: return row.folder.mine ? "Looking at the files..." : "Connecting...";
         case Status::Waiting: return state.problem.empty() ? "The other PC is off, or does not share it now" : state.problem + ". Update both.";
-        case Status::Copying: return files_text(state.left, state.left_size) + " left";
+        case Status::Copying: return files_text(state.left, state.left_size) + " left" + (state.speed > 0 ? ", " + size_text(state.speed) + "/s" : "");
         case Status::Problem: return state.problem;
         case Status::Ready: break;
     }
@@ -759,6 +759,13 @@ std::string folder_text(const FolderRow& row) {
     else if (state.failed) text = std::to_string(state.failed) + " of " + files_text(state.files, state.size) + " not copied. If they are open, close them and use Sync.";
     else text = "Up to date. " + text;
     return state.problem.empty() ? text : text + ". " + state.problem;
+}
+
+std::string sending_text(const FolderState::Sending& file, uint64_t files) {
+    std::string text = "Sending " + (file.place ? "file " + std::to_string(file.place) + " of " + std::to_string(files) + ", " : std::string());
+    text += size_text(double(file.done)) + " of " + size_text(double(file.size));
+    if (file.speed > 0) text += ", " + size_text(file.speed) + "/s";
+    return text + ": " + file.name.substr(file.name.rfind('/') + 1);
 }
 
 }  // namespace
@@ -822,6 +829,17 @@ void Window::folder_row(const FolderRow& row) {
                                          : folder_text(row);
     const bool wrong = folder.on && (row.state.status == FolderState::Status::Problem || row.state.failed);
     y_ += std::max(s(18), canvas_->text({text, y_, width, s(200)}, to_wide(state), fonts_.caption, wrong ? kSignal : kMuted, DT_LEFT, true));
+    if (folder.on && !removing && !renewing) {
+        if (row.state.status == FolderState::Status::Copying && row.state.size > 0) {
+            progress({text, y_ + s(6), right_ - text, s(4)}, 1 - double(row.state.left_size) / double(row.state.size));
+            y_ += s(12);
+        }
+        for (const FolderState::Sending& file : row.state.sending) {
+            progress({text, y_ + s(6), right_ - text, s(4)}, file.size ? double(file.done) / double(file.size) : 1);
+            canvas_->text({text, y_ + s(14), right_ - text, s(18)}, to_wide(sending_text(file, row.state.files)), fonts_.caption, kMuted);
+            y_ += s(32);
+        }
+    }
     y_ = std::max(y_, top + s(42)) + s(12);
 }
 
